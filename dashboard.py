@@ -44,7 +44,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-VERSION = "v7.3 (남색+웜그레이 톤·상위 5개 그래프·지도 단계별 표시)"
+VERSION = "v7.3.1 (학교급 선택 태그 글자색 수정)"
 
 try:
     API_KEY = st.secrets["NEIS_KEY"]
@@ -162,6 +162,10 @@ section[data-testid="stSidebar"] * { color: $text; }
 [data-baseweb="select"] div, [data-baseweb="select"] input, [data-baseweb="select"] svg { color: $text !important; fill: $text; }
 [data-baseweb="tag"] { background-color: $btn !important; }
 [data-baseweb="tag"] span { color: #fff !important; }
+/* Streamlit 1.5x+ 다중 선택 태그(span[data-tag]): 바탕은 강조색, 글자·x 표시는 흰색
+   (페이지 공통 글자색 규칙이 태그 글자까지 진하게 덮어써서 남색 바탕에 묻혔음) */
+[data-tag] { background-color: $btn !important; }
+[data-tag], [data-tag] span, [data-tag] button { color: #fff !important; }
 [data-baseweb="popover"] ul, [data-baseweb="menu"] { background: $panel !important; }
 [data-baseweb="popover"] li { color: $text !important; }
 /* Streamlit 1.5x+ 선택 상자는 react-aria ComboBox 구조 → 별도 지정 */
