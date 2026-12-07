@@ -1,0 +1,11 @@
+# Streamlit 테마 — 경북교육 안전하이 상황판 계열 색
+# 저장소의 .streamlit/config.toml 위치에 두면 Streamlit Cloud에도 그대로 적용됩니다.
+[theme]
+base = "dark"
+primaryColor = "#0168ff"
+backgroundColor = "#010e20"
+secondaryBackgroundColor = "#021730"
+textColor = "#e6edf7"
+
+[client]
+toolbarMode = "minimal"
