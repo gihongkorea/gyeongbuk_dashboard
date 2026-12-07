@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-경북교육 학교현황 상황판 v6.0
-- 교육지원청(교육장)별 화면: 주소에 ?office=경주 를 붙이면 해당 지원청으로 바로 열림
-- 소규모학교: 교육부 적정규모학교 육성 권고기준(지역유형별) 적용, 기준값은 설정에서 변경 가능
-- 유사 지원청 비교(도시형·도농복합형·농촌형), 기준 근접 학교 목록
-- 지도에서 시·군을 클릭하면 해당 지원청으로 이동 (KPI·차트·목록이 함께 갱신)
-- 디자인: 경북교육 안전하이 상황판 계열 (남색 배경, 둥근 패널, 색 띠, 파란 알약 버튼)
+경북교육 학교현황 상황판 v7.0
+- 디자인: SGIS(통계지리정보서비스) 계열 밝은 화면 + 어둡게 보기 전환 버튼
+- 상단바에 경상북도교육청 심볼
+- 왼쪽: 색 머리띠 요약 카드 3장 + 비교 차트 / 오른쪽: 큰 지도 (좌우 분할)
+- 교육지원청별 화면(?office=경주), 지도 시군 클릭 이동, 지역유형별 소규모 기준,
+  특수학교 집계, 데이터·코드 갱신 자동 반영 (v6.x 기능 유지)
 
 준비물 (저장소 최상위):
-    dashboard.py, requirements.txt, .streamlit/config.toml
+    dashboard.py, requirements.txt, .streamlit/config.toml, assets/gbe_symbol.png
     gyeongbuk_schools.csv, school_locations.csv, alimi_gyeongbuk_62.csv,
-    gyeongbuk_sigungu.geojson, (선택) special_locations.csv
+    gyeongbuk_sigungu.geojson, special_locations.csv
     Secrets: NEIS_KEY, ALIMI_KEY
 
 실행:  python -m streamlit run dashboard.py
@@ -20,6 +20,8 @@ import os
 import re
 import json
 import time
+import base64
+import string
 import datetime as dt
 
 import numpy as np
@@ -33,14 +35,16 @@ from streamlit_folium import st_folium
 # ══════════════════════════════════════════════════════════
 # [1] 페이지 설정 + 상수
 # ══════════════════════════════════════════════════════════
+LOGO = "assets/gbe_symbol.png"   # 경상북도교육청 심볼 (투명 배경 PNG)
+
 st.set_page_config(
     page_title="경북교육 학교현황 상황판",
-    page_icon="🏫",
+    page_icon=LOGO if os.path.exists(LOGO) else "🏫",   # 브라우저 탭 아이콘도 교육청 심볼
     layout="wide",
-    initial_sidebar_state="collapsed",   # 설정은 숨겨두고 상황판을 넓게
+    initial_sidebar_state="collapsed",
 )
 
-VERSION = "v6.3 (코드 갱신 시 캐시 자동 초기화)"
+VERSION = "v7.0 (SGIS형 밝은 화면·어둡게 보기·교육청 심볼)"
 
 try:
     API_KEY = st.secrets["NEIS_KEY"]
@@ -58,124 +62,180 @@ BOUNDARY_GEOJSON = "gyeongbuk_sigungu.geojson"
 SPECIAL_CSV = "special_locations.csv"
 
 ALL = "경북 전체"
-# 교육지원청 공식 순서 (시 10곳 → 군 12곳)
 SIGUN_ORDER = ["포항시", "경주시", "김천시", "안동시", "구미시", "영주시", "영천시",
                "상주시", "문경시", "경산시", "의성군", "청송군", "영양군", "영덕군",
                "청도군", "고령군", "성주군", "칠곡군", "예천군", "봉화군", "울진군", "울릉군"]
 
-# 교육부 적정규모학교 육성 권고기준 (2016~) — 설정 화면에서 변경 가능
 DEFAULT_TH = {
     "면": {"초등학교": 60, "중학교": 60, "고등학교": 60},
     "읍": {"초등학교": 120, "중학교": 180, "고등학교": 180},
     "도시(동)": {"초등학교": 240, "중학교": 300, "고등학교": 300},
 }
 
-# ── 색 체계 ──
-# 화면 색: 벤치마크(안전하이 상황판)에서 추출한 값
-C_BG, C_PANEL, C_LINE = "#010e20", "#021730", "#1a3d6d"
-C_HEAD, C_BTN, C_ACCENT = "#002b6d", "#0168ff", "#39c5ff"
-C_TEXT, C_MUTED = "#e6edf7", "#8aa0bd"
-# 상태색: 상태(소규모/근접/적정)에만 쓰고 다른 의미로 재사용하지 않음, 항상 글자 라벨과 함께
+# 상태색: 상태에만 쓰고 항상 글자 라벨과 함께 (두 테마 공통)
 STATUS = {
     "소규모":   {"color": "#dc3c3d", "icon": "🔴"},
-    "기준 근접": {"color": "#fbb315", "icon": "🟠"},
+    "기준 근접": {"color": "#f2a600", "icon": "🟠"},
     "적정":     {"color": "#0aac23", "icon": "🟢"},
-    "자료없음":  {"color": "#5c6b80", "icon": "⚪"},
-    "기준 미적용": {"color": "#6f86a6", "icon": "▫️"},   # 특수학교 등 (적정규모 기준 대상 아님)
+    "자료없음":  {"color": "#94a3b8", "icon": "⚪"},
+    "기준 미적용": {"color": "#8b9bb4", "icon": "▫️"},
 }
-# 비교 그룹 색 (범주색 고정 순서: 파랑 → 주황 → 청록)
-GROUP_COLOR = {"도시형": "#338ced", "도농복합형": "#e76624", "농촌형": "#00a888"}
-C_SELECTED, C_OTHER = "#338ced", "#2a3f5f"
 
 KIND_EMOJI = {"초등학교": "🎒", "중학교": "📘", "고등학교": "🎓", "특수학교": "♿", "기타": "📚"}
 MIXED_EMOJI = "🏫"
 LEVELS = ["초등학교", "중학교", "고등학교", "특수학교"]
-SIZE_LEVELS = ["초등학교", "중학교", "고등학교"]   # 적정규모 기준이 있는 학교급
-
+SIZE_LEVELS = ["초등학교", "중학교", "고등학교"]
 ALIMI_ALIAS = {"청송여자종합고등학교": "청송여자고등학교"}
+
+# ── 화면 테마 ──
+# 밝게: SGIS 계열 (연회색 바탕 + 흰 카드 + 파랑 강조)
+# 어둡게: 경북교육 안전하이 상황판 계열 (v6 디자인)
+THEMES = {
+    "light": dict(
+        bg="#f3f5f9", panel="#ffffff", line="#e3e8ef", text="#1f2937", strong="#0f172a",
+        muted="#64748b", sub="#475569", head_bg="#ffffff", accent="#1d5fd1",
+        chip_bg="#eaf1ff", pill_bg="#f8fafc", pill_line="#e3e8ef", input_bg="#ffffff",
+        input_line="#cbd5e1", shadow="0 1px 3px rgba(16,24,40,.07)", grid="#eef2f7",
+        hover_bg="#ffffff", hover_line="#cbd5e1", sel="#1d5fd1", other="#cbd5e1",
+        vline="#64748b", track="#eef2f7", table_bg=None, table_text=None,
+        group={"도시형": "#257de0", "도농복합형": "#f47230", "농촌형": "#00b894"},
+    ),
+    "dark": dict(
+        bg="#010e20", panel="#021730", line="#1a3d6d", text="#e6edf7", strong="#ffffff",
+        muted="#8aa0bd", sub="#c9d6ea", head_bg="#002b6d", accent="#39c5ff",
+        chip_bg="rgba(57,197,255,.14)", pill_bg="rgba(0,0,0,.2)", pill_line="rgba(255,255,255,.3)",
+        input_bg="#06213f", input_line="#3a5a86", shadow="none", grid="#13325c",
+        hover_bg="#0b2a55", hover_line="#1a3d6d", sel="#338ced", other="#2a3f5f",
+        vline="#9fb3cc", track="#13325c", table_bg="#06213f", table_text="#e6edf7",
+        group={"도시형": "#338ced", "도농복합형": "#e76624", "농촌형": "#00a888"},
+    ),
+}
+# 요약 카드 머리띠 색 (SGIS 카드처럼 청록·파랑·보라)
+BAND = ["#12a594", "#3858e9", "#6c4ee0"]
+# 시군 음영: 소규모학교 비율 (주황 한 계열, 옅을수록 낮음)
+CHORO = ["#fde7d2", "#fbc79e", "#f7a065", "#ee7a35", "#d9531e"]
 
 
 def office_label(sg: str) -> str:
-    """'경주시' → '경주교육지원청'"""
     return ALL if sg == ALL else sg[:-1] + "교육지원청"
 
 
 # ══════════════════════════════════════════════════════════
-# [2] 디자인 — CSS 주입
-#   원리: Streamlit은 색·글꼴 기본값을 .streamlit/config.toml(테마)로 정하고,
-#   그 이상(패널 모양, 상단바, 카드)은 <style>을 페이지에 넣어 덮어쓴다.
-#   st.container(key="p_map")처럼 key를 주면 그 영역에 'st-key-p_map'
-#   CSS 클래스가 붙어서, 패널마다 다른 스타일을 줄 수 있다.
+# [2] 디자인 — CSS
+#   string.Template의 $이름 자리에 테마 색을 끼워 넣어, 같은 CSS로 두 테마를 만든다.
+#   (CSS는 중괄호 { }를 쓰므로 f-string 대신 $ 방식이 안전하다)
+#   st.container(key="p_map")처럼 key를 주면 'st-key-p_map' 클래스가 붙어 패널별 스타일 가능
 # ══════════════════════════════════════════════════════════
-CSS = """
+CSS_TEMPLATE = string.Template("""
 <style>
 @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css');
 html, body, [class*="css"], .stApp, button, input, select, textarea {
   font-family: Pretendard, 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif !important;
 }
-.stApp { background: #010e20; }
+.stApp { background: $bg; color: $text; }
+.stApp p, .stApp label, .stApp span, .stMarkdown, [data-testid="stWidgetLabel"] { color: $text; }
 header[data-testid="stHeader"] { background: transparent; }
 footer { visibility: hidden; }
-.block-container { padding-top: 1.2rem; padding-bottom: 2rem; max-width: 1680px; }
+[data-testid="stToolbarActions"], .stAppDeployButton { display: none !important; }
+.block-container { padding-top: 1.1rem; padding-bottom: 2rem; max-width: 1720px; }
+section[data-testid="stSidebar"] { background: $panel; border-right: 1px solid $line; }
+section[data-testid="stSidebar"] * { color: $text; }
+
+/* 입력 위젯 (테마에 맞춤) */
+[data-baseweb="select"] > div, [data-baseweb="input"] > div, [data-baseweb="base-input"],
+.stDateInput input, .stNumberInput input { background: $input_bg !important; color: $text !important;
+  border-color: $input_line !important; }
+[data-baseweb="select"] > div, [data-baseweb="select"] > div > div { background-color: $input_bg !important; }
+[data-baseweb="select"] div, [data-baseweb="select"] input, [data-baseweb="select"] svg { color: $text !important; fill: $text; }
+[data-baseweb="tag"] { background-color: #1d5fd1 !important; }
+[data-baseweb="tag"] span { color: #fff !important; }
+[data-baseweb="popover"] ul, [data-baseweb="menu"] { background: $panel !important; }
+[data-baseweb="popover"] li { color: $text !important; }
+/* Streamlit 1.5x+ 선택 상자는 react-aria ComboBox 구조 → 별도 지정 */
+.react-aria-ComboBox [role="group"] { background-color: $input_bg !important;
+  border-color: $input_line !important; }
+.react-aria-ComboBox input, .react-aria-ComboBox button { color: $text !important; }
+.react-aria-ComboBox button svg { fill: $text; color: $text; }
+.react-aria-Popover, .react-aria-Popover [role="listbox"] { background: $panel !important; }
+.react-aria-Popover [role="option"] { color: $text !important; }
+.react-aria-Popover [role="option"][data-focused], .react-aria-Popover [role="option"]:hover {
+  background: $hover_bg !important; }
+[data-testid="stExpander"] details { background: $panel; border-color: $line; }
+.stDownloadButton button, .stButton button { background: $panel; color: $text; border-color: $input_line; }
 
 /* ── 상단바 ── */
-.st-key-gb_header {
-  background: #002b6d; border-radius: 16px; padding: 12px 22px 12px 22px;
-  border: 1px solid #1a3d6d;
-}
-.gb-head { display:flex; align-items:center; gap:22px; flex-wrap:wrap; min-height:46px; }
-.gb-logo { font-size: 22px; font-weight: 800; color: #fff; letter-spacing:-0.5px; white-space:nowrap; }
-.gb-logo span { background: linear-gradient(90deg,#ffe066,#ffb300); -webkit-background-clip:text;
-  -webkit-text-fill-color:transparent; }
-.gb-office { font-size: 18px; font-weight: 700; color: #39c5ff; white-space:nowrap; }
+.st-key-gb_header { background: $head_bg; border-radius: 14px; padding: 10px 20px;
+  border: 1px solid $line; border-top: 4px solid $accent; box-shadow: $shadow; }
+.gb-head { display:flex; align-items:center; gap:18px; flex-wrap:wrap; min-height:48px; }
+.gb-brand { display:flex; align-items:center; gap:10px; white-space:nowrap; }
+.gb-symbol { width:38px; height:38px; }
+.gb-logo { font-size: 22px; font-weight: 800; color: $strong; letter-spacing:-0.5px; }
+.gb-logo span { color: $accent; }
+.gb-office { font-size: 17px; font-weight: 700; color: $accent; white-space:nowrap;
+  background:$chip_bg; padding:4px 12px; border-radius:8px; }
 .gb-pills { display:flex; gap:8px; flex-wrap:wrap; }
-.gb-pill { border:1px solid rgba(255,255,255,.35); border-radius:6px; padding:5px 11px;
-  color:#fff; font-size:14px; font-weight:600; white-space:nowrap; background: rgba(0,0,0,.18); }
+.gb-pill { border:1px solid $pill_line; border-radius:8px; padding:5px 11px; color:$sub;
+  font-size:14px; font-weight:600; white-space:nowrap; background:$pill_bg; }
 .gb-pill i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
-.gb-pill b { font-size:15px; margin-left:4px; }
-.st-key-btn_all button { background:#0168ff !important; color:#fff !important; border:0 !important;
-  border-radius:25px !important; font-weight:700 !important; height:44px; }
-.st-key-btn_all button:hover { background:#2a82ff !important; }
-.st-key-gb_header div[data-baseweb="select"] > div { background: transparent !important;
-  border: 1px solid #fff !important; border-radius: 25px !important; color:#fff !important;
-  min-height:44px; font-weight:700; }
+.gb-pill b { font-size:15px; margin-left:4px; color:$strong; }
+.st-key-btn_all button { background:#1d5fd1 !important; color:#fff !important; border:0 !important;
+  border-radius:10px !important; font-weight:700 !important; height:44px; }
+.st-key-btn_all button p { color:#fff !important; }
+.st-key-btn_all button:hover { background:#174fb0 !important; }
+.st-key-gb_header div[data-baseweb="select"] > div { border-radius:10px !important; min-height:44px;
+  font-weight:700; }
+.st-key-gb_header .react-aria-ComboBox [role="group"] { border-radius:10px !important; min-height:44px; }
+.st-key-gb_header .react-aria-ComboBox input { font-weight:700; }
+.st-key-dark_mode label p { font-weight:700; white-space:nowrap; }
 
 /* ── 패널 ── */
-[class*="st-key-p_"] {
-  background: #021730; border: 1px solid #1a3d6d; border-radius: 18px;
-  padding: 16px 20px 14px 20px;
-}
-.st-key-p_map     { border-top: 3px solid #0168ff; }
-.st-key-p_compare { border-top: 3px solid #0aac23; }
-.st-key-p_status  { border-top: 3px solid #e24d8b; }
-.st-key-p_table   { border-top: 3px solid #fbb315; }
-.gb-ptitle { font-size: 18px; font-weight: 800; color:#fff; margin: 2px 0 6px 0; }
-.gb-ptitle em { font-style:normal; color:#39c5ff; }
-.gb-ptitle small { font-size: 13px; font-weight: 500; color:#8aa0bd; margin-left:10px; }
-.gb-note { font-size: 12.5px; color:#8aa0bd; margin-top: 4px; line-height:1.55; }
+[class*="st-key-p_"] { background: $panel; border: 1px solid $line; border-radius: 14px;
+  padding: 16px 20px 14px 20px; box-shadow: $shadow; }
+.st-key-p_map     { border-top: 3px solid #1d5fd1; }
+.st-key-p_compare { border-top: 3px solid #12a594; }
+.st-key-p_status  { border-top: 3px solid #6c4ee0; }
+.st-key-p_table   { border-top: 3px solid #f2a600; }
+.gb-ptitle { font-size: 17px; font-weight: 800; color:$strong; margin: 2px 0 6px 0; }
+.gb-ptitle em { font-style:normal; color:$accent; }
+.gb-ptitle small { font-size: 13px; font-weight: 500; color:$muted; margin-left:10px; }
+.gb-note { font-size: 12.5px; color:$muted; margin-top: 4px; line-height:1.55; }
 
-/* ── KPI 카드 ── */
-.kpi-grid { display:grid; grid-template-columns: repeat(5, 1fr); gap:14px; }
-.kpi { background: linear-gradient(to right, #012d9a, #000826 75%); border:2px solid #1a3d6d;
-  border-radius: 18px; padding: 16px 20px; position:relative; overflow:hidden; }
-.kpi .k-label { color:#c9d6ea; font-size:14.5px; font-weight:600; }
-.kpi .k-label small { color:#8aa0bd; font-weight:500; margin-left:4px; }
-.kpi .k-val { color:#fff; font-size:34px; font-weight:800; line-height:1.15; margin-top:6px; }
-.kpi .k-val span { font-size:16px; font-weight:600; color:#c9d6ea; margin-left:3px; }
-.kpi .k-sub { color:#8aa0bd; font-size:13px; margin-top:6px; }
-.kpi .k-sub b { color:#e6edf7; font-weight:700; }
-.kpi .k-badge { position:absolute; top:14px; right:16px; font-size:12.5px; font-weight:700;
-  padding:3px 9px; border-radius:20px; background:rgba(0,0,0,.35); color:#fff; }
-.kpi .k-badge i { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; }
-@media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+/* ── 요약 카드 (SGIS형: 색 머리띠 + 흰 본문 + 작은 막대) ── */
+.kc-grid { display:grid; grid-template-columns: repeat(3, 1fr); gap:14px; }
+.kc { border-radius: 14px; overflow:hidden; border:1px solid $line; background:$panel;
+  box-shadow: $shadow; display:flex; flex-direction:column; }
+.kc-top { background: var(--band); color:#fff; padding: 14px 18px 12px 18px; }
+.kc-chip { display:inline-block; font-size:12px; font-weight:700; padding:2px 9px; border-radius:6px;
+  background: rgba(0,0,0,.22); color:#fff; }
+.kc-title { font-size:15px; font-weight:700; margin-top:8px; color:#fff; }
+.kc-title small { font-weight:500; opacity:.85; margin-left:4px; }
+.kc-val { font-size:32px; font-weight:800; line-height:1.15; margin-top:2px; color:#fff; }
+.kc-val span { font-size:16px; font-weight:600; margin-left:3px; opacity:.9; }
+.kc-body { padding: 12px 18px 14px 18px; flex:1; }
+.kc-row { display:flex; align-items:center; gap:8px; font-size:13px; color:$sub; margin:5px 0; }
+.kc-row .lb { width:34px; flex:none; font-weight:600; }
+.kc-row .bar { flex:1; height:8px; background:$track; border-radius:4px; overflow:hidden; }
+.kc-row .bar i { display:block; height:100%; border-radius:4px; }
+.kc-row .v { width:64px; text-align:right; font-weight:700; color:$strong; flex:none; }
+.kc-stack { display:flex; height:10px; border-radius:5px; overflow:hidden; background:$track; margin:6px 0 8px 0; }
+.kc-stack i { display:block; height:100%; }
+.kc-stack i + i { border-left:2px solid $panel; }
+.kc-foot { font-size:12.5px; color:$muted; margin-top:6px; }
+.kc-foot b { color:$strong; }
+.kc-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; flex:none; }
+.kc-st { display:flex; align-items:center; font-size:13px; color:$sub; margin:6px 0; white-space:nowrap; }
+.kc-st .nm { width:62px; flex:none; }
+.kc-st .vv { margin-left:auto; text-align:right; }
+.kc-st .vv b { color:$strong; }
+@media (max-width: 1100px) { .kc-grid { grid-template-columns: 1fr; } }
 
 /* ── 하단 탭 ── */
 .stTabs [data-baseweb="tab-list"] { gap: 6px; }
-.stTabs [data-baseweb="tab"] { background:#021730; border:1px solid #1a3d6d; border-radius:10px 10px 0 0;
-  padding: 8px 16px; }
-.gb-foot { color:#5f7594; font-size:12.5px; text-align:center; margin-top: 18px; line-height:1.7; }
+.stTabs [data-baseweb="tab"] { background:$panel; border:1px solid $line; border-radius:10px 10px 0 0;
+  padding: 8px 16px; color:$text; }
+.gb-foot { color:$muted; font-size:12.5px; text-align:center; margin-top: 18px; line-height:1.7; }
 </style>
-"""
+""")
 
 
 # ══════════════════════════════════════════════════════════
@@ -622,40 +682,66 @@ def clean_menu(raw: str) -> str:
 
 
 # ══════════════════════════════════════════════════════════
-# [7] 차트 공통 스타일
+# [7] 테마 결정 + 공통 스타일
+#   어둡게 보기 버튼(dark_mode)은 상단바에 있지만, CSS는 화면 맨 처음에 넣어야 하므로
+#   버튼의 현재 값을 먼저 읽어 테마를 정한다. 주소창 ?theme=dark 로도 시작할 수 있다.
 # ══════════════════════════════════════════════════════════
+_qp_dark = st.query_params.get("theme") == "dark"
+MODE = "dark" if st.session_state.get("dark_mode", _qp_dark) else "light"
+T = THEMES[MODE]
+st.markdown(CSS_TEMPLATE.safe_substitute(T), unsafe_allow_html=True)
+
+
+@st.cache_data
+def _logo_b64(version=None) -> str:
+    with open(LOGO, "rb") as f:
+        return base64.b64encode(f.read()).decode()
+
+
+def logo_html() -> str:
+    """심볼을 base64로 HTML에 직접 넣는다 (별도 이미지 서버 없이 표시)."""
+    try:
+        return (f'<img class="gb-symbol" alt="경상북도교육청" '
+                f'src="data:image/png;base64,{_logo_b64(file_version(LOGO))}">')
+    except FileNotFoundError:
+        return ""
+
+
 def style_fig(fig, height):
     fig.update_layout(
         height=height, margin=dict(l=6, r=18, t=34, b=6),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(family="Pretendard, 'Malgun Gothic', sans-serif", color="#c9d6ea", size=13),
-        hoverlabel=dict(bgcolor="#0b2a55", bordercolor=C_LINE, font_color="#fff"),
+        font=dict(family="Pretendard, 'Malgun Gothic', sans-serif", color=T["sub"], size=13),
+        hoverlabel=dict(bgcolor=T["hover_bg"], bordercolor=T["hover_line"], font_color=T["strong"]),
         legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, bgcolor="rgba(0,0,0,0)",
-                    font=dict(size=12.5)),
+                    font=dict(size=12.5, color=T["sub"])),
         bargap=0.35,
     )
-    fig.update_xaxes(gridcolor="#13325c", zeroline=False, tickfont_color=C_MUTED, title=None)
-    fig.update_yaxes(showgrid=False, tickfont_color="#c9d6ea", title=None)
+    fig.update_xaxes(gridcolor=T["grid"], zeroline=False, tickfont_color=T["muted"], title=None)
+    fig.update_yaxes(showgrid=False, tickfont_color=T["sub"], title=None)
     return fig
+
+
+def themed(df: pd.DataFrame, fmt: dict | None = None):
+    """어둡게 보기에서는 표 칸에도 어두운 색을 입힌다 (표는 Streamlit 기본 테마를 따르므로)."""
+    if MODE != "dark":
+        return df
+    sty = df.style.set_properties(**{"background-color": T["table_bg"], "color": T["table_text"]})
+    return sty.format(fmt, na_rep="") if fmt else sty
 
 
 PLOT_CFG = {"displayModeBar": False}
 
-
 # ══════════════════════════════════════════════════════════
-# [8] 데이터 준비
+# [8] 데이터 준비 + 설정(사이드바)
 # ══════════════════════════════════════════════════════════
-st.markdown(CSS, unsafe_allow_html=True)
-
 neis, neis_src = load_neis()
 geo = load_geo()
 boundaries = load_boundaries()
 
-# ── 사이드바: 설정 (기본 접힘) ──
 with st.sidebar:
     st.markdown("### ⚙️ 상황판 설정")
     st.caption(f"코드 버전: {VERSION}")
-
     alimi, alimi_src = None, "없음"
     if ALIMI_KEY:
         if st.toggle("학생수 실시간 조회 (학교알리미 API)", value=False,
@@ -673,7 +759,7 @@ with st.sidebar:
                                  "특수학교는 적정규모 기준 대상이 아니라 소규모 판정에서 제외됩니다.")
     if not levels:
         levels = ["초등학교", "중학교"]
-    levels = [lv for lv in LEVELS if lv in levels]   # 선택 순서와 상관없이 초→중→고→특수 순
+    levels = [lv for lv in LEVELS if lv in levels]
 
     with st.expander("소규모학교 기준 (학생수 이하)", expanded=False):
         st.caption("기본값: 교육부 적정규모학교 육성 권고기준. 경북 자체 기준이 정해지면 바꿔 쓰세요.")
@@ -694,7 +780,6 @@ with st.sidebar:
 master = classify(build_master(neis, alimi), TH, near_pct)
 if not include_planned:
     master = master[~master["개교예정"]]
-has_students = master["학생수"].notna().any()
 offices = office_table(master, levels)
 
 year_txt = ""
@@ -703,10 +788,7 @@ if alimi is not None and "_공시연도" in alimi.columns and alimi["_공시연�
 data_badge = f"학생수: 학교알리미 {year_txt}정보공시 ({alimi_src}) · 학교정보: {neis_src}"
 
 # ══════════════════════════════════════════════════════════
-# [9] 지원청 선택 상태
-#   - 주소창 ?office=경주 → 해당 지원청으로 시작 (교육장님별 즐겨찾기 링크)
-#   - 지도 클릭은 '다음 실행에 반영할 값(pending)'으로 넘긴다:
-#     위젯이 이미 그려진 뒤에는 그 위젯의 값을 바꿀 수 없기 때문
+# [9] 지원청 선택 상태 (?office=경주 링크, 지도 클릭은 pending으로 다음 실행에 반영)
 # ══════════════════════════════════════════════════════════
 OPTIONS = [ALL] + [s for s in SIGUN_ORDER if s in set(master["시군"])]
 
@@ -732,22 +814,28 @@ def go_all():
 
 
 # ══════════════════════════════════════════════════════════
-# [10] 상단바
+# [10] 상단바: 심볼 · 제목 · 지원청 · 요약 알약 | 경북 전체 | 지원청 선택 | 어둡게 보기
 # ══════════════════════════════════════════════════════════
 with st.container(key="gb_header"):
-    col_a, col_b, col_c = st.columns([6.2, 1.25, 1.55], vertical_alignment="center")
+    col_a, col_b, col_c, col_d = st.columns([5.2, 1.2, 1.5, 1.0], vertical_alignment="center")
     with col_c:
         selected = st.selectbox("교육지원청 선택", OPTIONS, key="office_select",
                                 format_func=office_label, label_visibility="collapsed")
     with col_b:
         st.button("경상북도 전체 ›", key="btn_all", on_click=go_all, width="stretch")
+    with col_d:
+        dark_on = st.toggle("🌙 어둡게", value=_qp_dark, key="dark_mode",
+                            help="화면을 어둡게 봅니다. 링크에 ?theme=dark를 붙여도 어둡게 열립니다.")
 
-    # 주소창 동기화: 지금 보고 있는 지원청을 링크로 공유할 수 있게
+    # 주소창 동기화: 지금 보는 지원청·테마를 링크로 공유할 수 있게
     if selected == ALL:
-        if "office" in st.query_params:
-            del st.query_params["office"]
+        st.query_params.pop("office", None)
     else:
         st.query_params["office"] = selected[:-1]
+    if dark_on:
+        st.query_params["theme"] = "dark"
+    else:
+        st.query_params.pop("theme", None)
 
     scope = master if selected == ALL else master[master["시군"] == selected]
     target = scope[scope["학교급"].isin(levels)]
@@ -755,24 +843,25 @@ with st.container(key="gb_header"):
     n_near = int((target["상태"] == "기준 근접").sum())
     with col_a:
         pills = (
-            f'<span class="gb-pill"><i style="background:#c9d6ea"></i>학교<b>{len(target)}</b>교</span>'
+            f'<span class="gb-pill"><i style="background:{T["muted"]}"></i>학교<b>{len(target)}</b>교</span>'
             f'<span class="gb-pill"><i style="background:{STATUS["소규모"]["color"]}"></i>소규모<b>{n_small}</b>교</span>'
             f'<span class="gb-pill"><i style="background:{STATUS["기준 근접"]["color"]}"></i>기준 근접<b>{n_near}</b>교</span>'
         )
         st.markdown(
-            f'<div class="gb-head"><div class="gb-logo">경북교육 <span>학교현황</span></div>'
+            f'<div class="gb-head"><div class="gb-brand">{logo_html()}'
+            f'<div class="gb-logo">경북교육 <span>학교현황</span></div></div>'
             f'<div class="gb-office">{office_label(selected)}</div>'
             f'<div class="gb-pills">{pills}</div></div>', unsafe_allow_html=True)
 
 st.write("")
 
 # ══════════════════════════════════════════════════════════
-# [11] KPI 카드
+# [11] 지표 계산
 # ══════════════════════════════════════════════════════════
-lvl_txt = "·".join(l[0] for l in levels)          # 초·중
+lvl_txt = "·".join(l[0] for l in levels)
 known = target[target["학생수"].notna()]
 all_known = master[master["학교급"].isin(levels) & master["학생수"].notna()]
-known_th = known[known["기준"].notna()]          # 소규모 비율 분모: 기준이 있는 학교
+known_th = known[known["기준"].notna()]
 all_known_th = all_known[all_known["기준"].notna()]
 
 
@@ -787,53 +876,136 @@ small_rate = pct(n_small, len(known_th))
 dom_small_rate = pct((all_known_th["상태"] == "소규모").sum(), len(all_known_th))
 cmp_cls = "" if selected == ALL else f" (경북 {dom_per_cls:.1f}명)"
 cmp_small = "" if selected == ALL else f" (경북 {dom_small_rate:.0f}%)"
-kind_counts = " · ".join(f"{l[0]} <b>{(target['학교급'] == l).sum()}</b>" for l in levels)
 
-if selected == ALL:
-    grp_card = ('<div class="kpi"><div class="k-label">교육지원청</div>'
-                f'<div class="k-val">{len(offices)}<span>곳</span></div>'
-                f'<div class="k-sub">도시형 {(offices["그룹"] == "도시형").sum()} · '
-                f'도농복합형 {(offices["그룹"] == "도농복합형").sum()} · '
-                f'농촌형 {(offices["그룹"] == "농촌형").sum()}</div></div>')
-else:
-    my_grp = offices.loc[selected, "그룹"] if selected in offices.index else "-"
-    peers = offices[offices["그룹"] == my_grp].sort_values("소규모비율", ascending=False)
-    rank = list(peers.index).index(selected) + 1 if selected in peers.index else "-"
-    grp_card = ('<div class="kpi"><div class="k-label">비교 그룹</div>'
-                f'<div class="k-val">{my_grp}</div>'
-                f'<div class="k-sub">그룹 {len(peers)}곳 중 소규모 비율 <b>{rank}위</b></div></div>')
 
-kpi_html = f"""
-<div class="kpi-grid">
-  <div class="kpi"><div class="k-label">관내 학교 <small>{lvl_txt}</small></div>
-    <div class="k-val">{len(target):,}<span>개교</span></div>
-    <div class="k-sub">{kind_counts}</div></div>
-  <div class="kpi"><div class="k-label">학생수</div>
-    <div class="k-val">{int(std_sum):,}<span>명</span></div>
-    <div class="k-sub">학급당 <b>{per_cls:.1f}명</b>{cmp_cls}</div></div>
-  <div class="kpi"><div class="k-badge"><i style="background:{STATUS['소규모']['color']}"></i>소규모</div>
-    <div class="k-label">소규모학교</div>
-    <div class="k-val">{n_small}<span>개교</span></div>
-    <div class="k-sub">{"경북" if selected == ALL else "관내"}의 <b>{small_rate:.0f}%</b>{cmp_small}</div></div>
-  <div class="kpi"><div class="k-badge"><i style="background:{STATUS['기준 근접']['color']}"></i>근접</div>
-    <div class="k-label">기준 근접 학교</div>
-    <div class="k-val">{n_near}<span>개교</span></div>
-    <div class="k-sub">기준의 {near_pct}% 이내 · 곧 소규모가 될 수 있음</div></div>
-  {grp_card}
+def bar_rows(values: dict, color: str, unit: str) -> str:
+    """요약 카드 안의 작은 가로 막대 (HTML). 가장 큰 값을 100%로."""
+    top = max(values.values()) if values and max(values.values()) else 1
+    rows = []
+    for k, v in values.items():
+        rows.append(f'<div class="kc-row"><span class="lb">{k}</span>'
+                    f'<span class="bar"><i style="width:{v / top * 100:.0f}%;background:{color}"></i></span>'
+                    f'<span class="v">{v:,.0f}{unit}</span></div>')
+    return "".join(rows)
+
+
+short = {"초등학교": "초", "중학교": "중", "고등학교": "고", "특수학교": "특수"}
+cnt_by = {short[l]: int((target["학교급"] == l).sum()) for l in levels}
+std_by = {short[l]: float(known.loc[known["학교급"] == l, "학생수"].sum()) for l in levels}
+st_counts = {s: int((target["상태"] == s).sum()) for s in ["소규모", "기준 근접", "적정"]}
+area_txt = " · ".join(f"{k.replace('(동)', '')} <b>{int((target['지역유형'] == k).sum())}</b>"
+                      for k in ["도시(동)", "읍", "면"] if (target["지역유형"] == k).any())
+st_total = sum(st_counts.values()) or 1
+stack = "".join(f'<i style="width:{c / st_total * 100:.1f}%;background:{STATUS[s]["color"]}"></i>'
+                for s, c in st_counts.items() if c)
+
+cards_html = f"""
+<div class="kc-grid">
+  <div class="kc" style="--band:{BAND[0]}">
+    <div class="kc-top"><span class="kc-chip">학교</span>
+      <div class="kc-title">관내 학교 <small>{lvl_txt}</small></div>
+      <div class="kc-val">{len(target):,}<span>개교</span></div></div>
+    <div class="kc-body">{bar_rows(cnt_by, BAND[0], "교")}
+      <div class="kc-foot">지역유형 {area_txt}</div></div>
+  </div>
+  <div class="kc" style="--band:{BAND[1]}">
+    <div class="kc-top"><span class="kc-chip">학생</span>
+      <div class="kc-title">학생수 <small>{year_txt}공시</small></div>
+      <div class="kc-val">{int(std_sum):,}<span>명</span></div></div>
+    <div class="kc-body">{bar_rows(std_by, BAND[1], "명")}
+      <div class="kc-foot">학급당 <b>{per_cls:.1f}명</b>{cmp_cls}</div></div>
+  </div>
+  <div class="kc" style="--band:{BAND[2]}">
+    <div class="kc-top"><span class="kc-chip">규모</span>
+      <div class="kc-title">소규모학교 <small>지역유형별 기준</small></div>
+      <div class="kc-val">{n_small}<span>개교</span></div></div>
+    <div class="kc-body">
+      <div class="kc-stack">{stack}</div>
+      <div class="kc-st"><span class="kc-dot" style="background:{STATUS['소규모']['color']}"></span><span class="nm">소규모</span>
+        <span class="vv"><b>{n_small}교</b> · {small_rate:.0f}%{cmp_small}</span></div>
+      <div class="kc-st"><span class="kc-dot" style="background:{STATUS['기준 근접']['color']}"></span><span class="nm">기준 근접</span>
+        <span class="vv"><b>{n_near}교</b></span></div>
+      <div class="kc-st"><span class="kc-dot" style="background:{STATUS['적정']['color']}"></span><span class="nm">적정</span>
+        <span class="vv"><b>{st_counts['적정']}교</b></span></div>
+      <div class="kc-foot">기준 근접 = 기준의 {near_pct}% 이내</div>
+    </div>
+  </div>
 </div>
 """
-st.markdown(kpi_html, unsafe_allow_html=True)
-st.markdown(f'<div class="gb-note">※ {data_badge} · 소규모 기준: 지역유형별(면 {TH["면"]["초등학교"]}명 / '
-            f'읍 초{TH["읍"]["초등학교"]}·중고{TH["읍"]["중학교"]}명 / 도시 초{TH["도시(동)"]["초등학교"]}·'
-            f'중고{TH["도시(동)"]["중학교"]}명 이하)</div>', unsafe_allow_html=True)
-st.write("")
 
 # ══════════════════════════════════════════════════════════
-# [12] 지도 + 비교 차트
+# [12] 본문: 왼쪽(요약 카드·비교·규모) | 오른쪽(큰 지도)  — SGIS형 좌우 분할
 # ══════════════════════════════════════════════════════════
-left, right = st.columns([1.15, 1], gap="medium")
+left, right = st.columns([1, 1.05], gap="medium")
 
 with left:
+    st.markdown(cards_html, unsafe_allow_html=True)
+    st.markdown(f'<div class="gb-note">※ {data_badge}</div>', unsafe_allow_html=True)
+    st.write("")
+
+    with st.container(key="p_compare"):
+        if selected == ALL:
+            st.markdown('<div class="gb-ptitle">📊 교육지원청별 소규모학교 비율'
+                        f'<small>{lvl_txt} 기준 · 막대에 마우스를 올리면 상세</small></div>',
+                        unsafe_allow_html=True)
+            t = offices.sort_values("소규모비율")
+            fig = go.Figure()
+            for g, col in T["group"].items():
+                d = t[t["그룹"] == g]
+                fig.add_bar(x=d["소규모비율"], y=d["지원청"].str.replace("교육지원청", ""),
+                            orientation="h", name=g, marker=dict(color=col, cornerradius=4),
+                            customdata=np.c_[d["소규모"], d["학교수"]],
+                            hovertemplate="%{y}: 소규모 %{customdata[0]}/%{customdata[1]}교 "
+                                          "(%{x:.0f}%)<extra>" + g + "</extra>")
+            fig.update_yaxes(categoryorder="array",
+                             categoryarray=list(t["지원청"].str.replace("교육지원청", "")))
+            fig.update_xaxes(ticksuffix="%")
+            st.plotly_chart(style_fig(fig, 560), width="stretch", config=PLOT_CFG)
+        else:
+            my_grp = offices.loc[selected, "그룹"] if selected in offices.index else None
+            st.markdown(f'<div class="gb-ptitle">📊 비슷한 지원청과 비교 <em>({my_grp})</em>'
+                        f'<small>소규모학교 비율 · {lvl_txt} 기준</small></div>', unsafe_allow_html=True)
+            if my_grp:
+                peers = offices[offices["그룹"] == my_grp].sort_values("소규모비율")
+                names = peers["지원청"].str.replace("교육지원청", "")
+                colors = [T["sel"] if sg == selected else T["other"] for sg in peers.index]
+                texts = [f"{v:.0f}% ({s}/{n}교)" if sg == selected else ""
+                         for sg, v, s, n in zip(peers.index, peers["소규모비율"], peers["소규모"], peers["학교수"])]
+                fig = go.Figure(go.Bar(
+                    x=peers["소규모비율"], y=names, orientation="h",
+                    marker=dict(color=colors, cornerradius=4),
+                    text=texts, textposition="outside", textfont=dict(color=T["strong"], size=13),
+                    customdata=np.c_[peers["소규모"], peers["학교수"]],
+                    hovertemplate="%{y}: 소규모 %{customdata[0]}/%{customdata[1]}교 (%{x:.0f}%)<extra></extra>"))
+                avg = peers["소규모"].sum() / peers["학교수"].sum() * 100
+                fig.add_vline(x=avg, line_dash="dash", line_color=T["vline"], line_width=1.5,
+                              annotation_text=f"그룹 평균 {avg:.0f}%", annotation_position="top",
+                              annotation_font=dict(color=T["vline"], size=12))
+                fig.update_xaxes(ticksuffix="%", range=[0, max(100, peers["소규모비율"].max() * 1.25)])
+                st.plotly_chart(style_fig(fig, max(190, 40 + 34 * len(peers))), width="stretch", config=PLOT_CFG)
+                st.markdown('<div class="gb-note">비교 그룹: 군 지역 = 농촌형 · 초중 학생 1.4만 명 이상 시 = 도시형 · '
+                            '그 외 시 = 도농복합형</div>', unsafe_allow_html=True)
+
+    if selected != ALL:
+        st.write("")
+        with st.container(key="p_status"):
+            st.markdown('<div class="gb-ptitle">🏫 학교 규모 현황<small>학교급별 · 기준 대비 상태</small></div>',
+                        unsafe_allow_html=True)
+            fig = go.Figure()
+            for stt in ["소규모", "기준 근접", "적정", "자료없음", "기준 미적용"]:
+                cnt = [int(((target["학교급"] == lv) & (target["상태"] == stt)).sum()) for lv in levels]
+                if stt in ("자료없음", "기준 미적용") and sum(cnt) == 0:
+                    continue
+                fig.add_bar(y=[short[lv] for lv in levels], x=cnt, orientation="h", name=stt,
+                            marker=dict(color=STATUS[stt]["color"], line=dict(color=T["panel"], width=2)),
+                            text=[c if c else "" for c in cnt], textposition="inside",
+                            insidetextanchor="middle", textfont=dict(color="#fff", size=13),
+                            hovertemplate="%{y} " + stt + ": %{x}교<extra></extra>")
+            fig.update_layout(barmode="stack", legend_traceorder="normal")
+            fig.update_yaxes(autorange="reversed")
+            st.plotly_chart(style_fig(fig, 70 + 52 * len(levels)), width="stretch", config=PLOT_CFG)
+
+with right:
     with st.container(key="p_map"):
         place = "경상북도 전역" if selected == ALL else selected
         st.markdown(f'<div class="gb-ptitle">🗺️ <em>{place}</em> 지도'
@@ -844,33 +1016,24 @@ with left:
         else:
             mapped_src = match_coords(scope.reset_index(drop=True), geo)
             mapped = mapped_src.dropna(subset=["위도", "경도"]).copy()
-
-            m = folium.Map(location=[36.35, 128.75], zoom_start=8, tiles="OpenStreetMap",
-                           control_scale=True)
+            m = folium.Map(location=[36.35, 128.75], zoom_start=8, tiles="OpenStreetMap", control_scale=True)
 
             if boundaries is not None:
                 rate = offices["소규모비율"]
                 grade = (pd.qcut(rate, 5, labels=False, duplicates="drop") if len(rate) >= 5
                          else pd.Series(0, index=rate.index))
-                ramp = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#1b64be"]   # 파랑 한 계열(순차)
 
                 def bstyle(feature):
                     sg = feature["properties"]["시군"]
-                    if selected == ALL:
+                    if selected == ALL:   # 도 전체: 소규모 비율 5단계 (주황 계열, 진할수록 높음)
                         g = int(grade.get(sg, 0)) if sg in grade.index else 0
-                        return {"fillColor": ramp[g], "fillOpacity": 0.55,
-                                "color": "#36506f", "weight": 1}
-                    if sg == selected:   # 선택 지역: 벤치마크처럼 주황 테두리 + 옅은 주황
-                        return {"fillColor": "#ff8a3d", "fillOpacity": 0.10,
-                                "color": "#ff6a00", "weight": 3}
-                    return {"fillColor": "#ffffff", "fillOpacity": 0.0,
-                            "color": "#5c7080", "weight": 1, "dashArray": "4"}
+                        return {"fillColor": CHORO[g], "fillOpacity": 0.62, "color": "#9a7b62", "weight": 1}
+                    if sg == selected:    # 선택 지역: 채우기 없이 주황 테두리만
+                        return {"fillOpacity": 0.0, "color": "#ff6a00", "weight": 3}
+                    return {"fillOpacity": 0.0, "color": "#6b7c93", "weight": 1, "dashArray": "4"}
 
-                folium.GeoJson(
-                    boundaries, style_function=bstyle,
-                    # 마우스를 올리면 테두리만 밝게: 클릭할 수 있다는 신호 (툴팁 없음)
-                    highlight_function=lambda f: {"color": "#39c5ff", "weight": 3},
-                ).add_to(m)
+                folium.GeoJson(boundaries, style_function=bstyle,
+                               highlight_function=lambda f: {"color": "#1d5fd1", "weight": 3}).add_to(m)
                 if selected != ALL:
                     b = feature_bounds(boundaries, selected)
                     if b:
@@ -887,25 +1050,26 @@ with left:
                 emoji = KIND_EMOJI.get(grp.iloc[0]["학교급"], "📚") if len(grp) == 1 else MIXED_EMOJI
                 size = 16 if pd.isna(n_std) else int(min(14 + (n_std ** 0.5) / 2.4, 32))
                 if selected == ALL:
-                    size = max(12, size - 6)   # 도 전체 화면은 아이콘을 작게
+                    size = max(12, size - 6)
                 names = " · ".join(grp["SCHUL_NM"])
                 std_txt = "" if pd.isna(n_std) else f" · {int(n_std):,}명"
                 tip = f"{names}{std_txt}" + ("" if worst in ("기준 미적용", "자료없음") else f" · {worst}")
                 lines = []
                 for r in grp.itertuples():
                     extra = "" if pd.isna(r.학생수) else f" · {int(r.학생수):,}명/{int(r.학급수)}학급"
-                    base = "" if pd.isna(r.기준) else f" · 기준 {int(r.기준)}명({r.지역유형})"
-                    lines.append(f"<b>{r.SCHUL_NM}</b> <small>({r.학교급}{extra}{base})</small>"
-                                 f" — {STATUS[r.상태]['icon']} {r.상태}<br>")
-                popup = "".join(lines) + f"<small>{grp.iloc[0]['ORG_RDNMA']}</small>"
+                    base = "" if pd.isna(r.기준) else f"기준 {int(r.기준)}명({r.지역유형}) · "
+                    # 상태는 학교 이름 아래 별도 줄로 (줄바꿈이 글자 중간에서 끊기지 않게)
+                    lines.append(f'<div style="margin-bottom:6px"><b>{r.SCHUL_NM}</b> '
+                                 f'<small>({r.학교급}{extra})</small><br>'
+                                 f'<small style="color:#555">{base}'
+                                 f'<span style="color:{STATUS[r.상태]["color"]}">●</span> {r.상태}</small></div>')
+                popup = "".join(lines) + f"<small style='color:#777'>{grp.iloc[0]['ORG_RDNMA']}</small>"
                 dot = ""
                 if worst in ("소규모", "기준 근접"):
                     dot = (f'<span style="position:absolute;top:-3px;right:-5px;width:10px;height:10px;'
-                           f'border-radius:50%;background:{STATUS[worst]["color"]};'
-                           f'border:1.5px solid #fff;"></span>')
+                           f'border-radius:50%;background:{STATUS[worst]["color"]};border:1.5px solid #fff;"></span>')
                 markers.append((size, lat, lng, emoji, dot, popup, tip))
 
-            # 큰 아이콘이 작은 아이콘을 가리지 않도록: 작을수록 위(z_index_offset)
             for size, lat, lng, emoji, dot, popup, tip in sorted(markers, key=lambda t: -t[0]):
                 folium.Marker(
                     [lat, lng],
@@ -914,17 +1078,13 @@ with left:
                               f'text-shadow:0 0 3px #fff,0 0 5px #fff;">{emoji}{dot}</div>'),
                         icon_size=(size, size), icon_anchor=(size // 2, size // 2)),
                     z_index_offset=int((40 - size) * 100),
-                    popup=folium.Popup(popup, max_width=320), tooltip=tip,
+                    popup=folium.Popup(popup, max_width=340), tooltip=tip,
                 ).add_to(m)
 
-            # returned_objects=["last_clicked"]: 지도를 클릭한 좌표만 파이썬으로 돌려받는다
-            # (이동·확대는 돌려받지 않아 불필요한 재실행이 없음)
-            out = st_folium(m, height=560, use_container_width=True,
+            map_h = 860 if selected == ALL else 820
+            out = st_folium(m, height=map_h, use_container_width=True,
                             returned_objects=["last_clicked"], key="gb_map")
 
-            # ── 지도 클릭 → 지원청 이동 ──
-            # 클릭 좌표가 어느 시군 경계 안인지 직접 판정한다. 마커 클릭은 지도
-            # 클릭으로 전달되지 않으므로(팝업만 열림) 이동이 일어나지 않는다.
             clicked = (out or {}).get("last_clicked")
             if clicked and boundaries is not None:
                 sig = (round(clicked["lat"], 6), round(clicked["lng"], 6))
@@ -944,77 +1104,8 @@ with left:
                 legend += " &nbsp;|&nbsp; 시군 색 = 소규모학교 비율(진할수록 높음, 5단계)"
             n_miss = len(mapped_src) - len(mapped)
             if n_miss:
-                legend += f" &nbsp;|&nbsp; 좌표 없는 학교 {n_miss}곳(특수·각종학교 등)"
+                legend += f" &nbsp;|&nbsp; 좌표 없는 학교 {n_miss}곳"
             st.markdown(f'<div class="gb-note">{legend}</div>', unsafe_allow_html=True)
-
-with right:
-    # ── 유사 지원청 비교 ──
-    with st.container(key="p_compare"):
-        if selected == ALL:
-            st.markdown('<div class="gb-ptitle">📊 교육지원청별 소규모학교 비율'
-                        f'<small>{lvl_txt} 기준 · 막대 위에 마우스를 올리면 상세</small></div>',
-                        unsafe_allow_html=True)
-            t = offices.sort_values("소규모비율")
-            fig = go.Figure()
-            for g, col in GROUP_COLOR.items():
-                d = t[t["그룹"] == g]
-                fig.add_bar(x=d["소규모비율"], y=d["지원청"].str.replace("교육지원청", ""),
-                            orientation="h", name=g, marker=dict(color=col, cornerradius=4),
-                            customdata=np.c_[d["소규모"], d["학교수"]],
-                            hovertemplate="%{y}: 소규모 %{customdata[0]}/%{customdata[1]}교 "
-                                          "(%{x:.0f}%)<extra>" + g + "</extra>")
-            fig.update_yaxes(categoryorder="array",
-                             categoryarray=list(t["지원청"].str.replace("교육지원청", "")))
-            fig.update_xaxes(ticksuffix="%")
-            st.plotly_chart(style_fig(fig, 520), width="stretch", config=PLOT_CFG)
-        else:
-            my_grp = offices.loc[selected, "그룹"] if selected in offices.index else None
-            st.markdown(f'<div class="gb-ptitle">📊 비슷한 지원청과 비교 <em>({my_grp})</em>'
-                        f'<small>소규모학교 비율 · {lvl_txt} 기준</small></div>',
-                        unsafe_allow_html=True)
-            if my_grp:
-                peers = offices[offices["그룹"] == my_grp].sort_values("소규모비율")
-                names = peers["지원청"].str.replace("교육지원청", "")
-                colors = [C_SELECTED if sg == selected else C_OTHER for sg in peers.index]
-                texts = [f"{v:.0f}% ({s}/{n}교)" if sg == selected else ""
-                         for sg, v, s, n in zip(peers.index, peers["소규모비율"],
-                                                peers["소규모"], peers["학교수"])]
-                fig = go.Figure(go.Bar(
-                    x=peers["소규모비율"], y=names, orientation="h",
-                    marker=dict(color=colors, cornerradius=4),
-                    text=texts, textposition="outside", textfont=dict(color="#fff", size=13),
-                    customdata=np.c_[peers["소규모"], peers["학교수"]],
-                    hovertemplate="%{y}: 소규모 %{customdata[0]}/%{customdata[1]}교 (%{x:.0f}%)<extra></extra>"))
-                avg = peers["소규모"].sum() / peers["학교수"].sum() * 100
-                fig.add_vline(x=avg, line_dash="dash", line_color="#9fb3cc", line_width=1.5,
-                              annotation_text=f"그룹 평균 {avg:.0f}%", annotation_position="top",
-                              annotation_font=dict(color="#9fb3cc", size=12))
-                fig.update_xaxes(ticksuffix="%", range=[0, max(100, peers["소규모비율"].max() * 1.25)])
-                st.plotly_chart(style_fig(fig, max(190, 40 + 34 * len(peers))),
-                                width="stretch", config=PLOT_CFG)
-                st.markdown('<div class="gb-note">비교 그룹: 군 지역 = 농촌형 · 초중 학생 1.4만 명 이상 시 = 도시형 · '
-                            '그 외 시 = 도농복합형</div>', unsafe_allow_html=True)
-
-    st.write("")
-    # ── 학교 규모 현황 (상태별) ──
-    if selected != ALL:
-        with st.container(key="p_status"):
-            st.markdown('<div class="gb-ptitle">🏫 학교 규모 현황<small>학교급별 · 기준 대비 상태</small></div>',
-                        unsafe_allow_html=True)
-            fig = go.Figure()
-            for stt in ["소규모", "기준 근접", "적정", "자료없음", "기준 미적용"]:
-                cnt = [int(((target["학교급"] == lv) & (target["상태"] == stt)).sum()) for lv in levels]
-                if stt in ("자료없음", "기준 미적용") and sum(cnt) == 0:
-                    continue
-                fig.add_bar(y=[lv.replace("학교", "") for lv in levels], x=cnt, orientation="h",
-                            name=stt,   # 범례는 색 네모 + 글자 (이모지를 겹치지 않음)
-                            marker=dict(color=STATUS[stt]["color"], line=dict(color=C_PANEL, width=2)),
-                            text=[c if c else "" for c in cnt], textposition="inside",
-                            insidetextanchor="middle", textfont=dict(color="#fff", size=13),
-                            hovertemplate="%{y} " + stt + ": %{x}교<extra></extra>")
-            fig.update_layout(barmode="stack", legend_traceorder="normal")
-            fig.update_yaxes(autorange="reversed")
-            st.plotly_chart(style_fig(fig, 70 + 52 * len(levels)), width="stretch", config=PLOT_CFG)
 
 st.write("")
 
@@ -1024,8 +1115,7 @@ st.write("")
 with st.container(key="p_table"):
     watch = target[target["상태"].isin(["소규모", "기준 근접"])].sort_values("기준대비")
     st.markdown(f'<div class="gb-ptitle">⚠️ 관리 대상 학교 <em>{len(watch)}곳</em>'
-                f'<small>소규모 + 기준 근접 · 기준 대비 학생수가 적은 순</small></div>',
-                unsafe_allow_html=True)
+                f'<small>소규모 + 기준 근접 · 기준 대비 학생수가 적은 순</small></div>', unsafe_allow_html=True)
     if watch.empty:
         st.caption("해당 학교가 없습니다.")
     else:
@@ -1043,7 +1133,8 @@ with st.container(key="p_table"):
         if selected != ALL:
             tbl = tbl.drop(columns=["지원청"])
         st.dataframe(
-            tbl, hide_index=True, width="stretch", height=min(420, 38 + 35 * len(tbl)),
+            themed(tbl, {"학생수": "{:,}명", "기준": "{:,}명"}),
+            hide_index=True, width="stretch", height=min(420, 38 + 35 * len(tbl)),
             column_config={
                 "기준 대비": st.column_config.ProgressColumn(
                     "기준 대비(%)", format="%d%%", min_value=0, max_value=near_pct,
@@ -1096,7 +1187,7 @@ with tab_detail:
                     ev = pd.DataFrame(events)[["AA_YMD", "EVENT_NM"]]
                     ev.columns = ["날짜", "행사명"]
                     ev["날짜"] = pd.to_datetime(ev["날짜"], format="%Y%m%d").dt.strftime("%m/%d")
-                    st.dataframe(ev, hide_index=True, width="stretch")
+                    st.dataframe(themed(ev), hide_index=True, width="stretch")
 
 with tab_list:
     cols = {"SCHUL_NM": "학교명", "학교급": "학교급", "시군": "시군", "지역유형": "지역유형",
@@ -1104,7 +1195,8 @@ with tab_list:
             "FOND_SC_NM": "설립", "ORG_RDNMA": "주소", "ORG_TELNO": "전화번호", "HMPG_ADRES": "홈페이지"}
     cols = {k: v for k, v in cols.items() if k in scope.columns}
     full = scope[list(cols)].rename(columns=cols)
-    st.dataframe(full, hide_index=True, width="stretch", height=420,
+    st.dataframe(themed(full, {"학생수": "{:,.0f}", "학급수": "{:,.0f}", "기준": "{:,.0f}"}),
+                 hide_index=True, width="stretch", height=420,
                  column_config={"홈페이지": st.column_config.LinkColumn("홈페이지")})
     st.download_button("📥 전체 목록 CSV", full.to_csv(index=False).encode("utf-8-sig"),
                        file_name=f"학교목록_{office_label(selected)}.csv", mime="text/csv")
@@ -1113,18 +1205,18 @@ with tab_src:
     st.markdown(f"""
 | 항목 | 출처 | 갱신 |
 |---|---|---|
-| 학생수·학급수 | 학교알리미 정보공시 「학교 현황」 (Open API, apiType=62) | 연 1회 공시 · 현재 **{alimi_src}** |
+| 학생수·학급수 | 학교알리미 정보공시 「학교 현황」 (Open API, apiType=62) | 매월 자동 확인 · 현재 **{alimi_src}** |
 | 학교 기본정보 | 나이스 교육정보 개방포털 「학교기본정보」 | 하루 1회 자동 · 현재 **{neis_src}** |
-| 학교 좌표 | 공공데이터포털 「전국초중등학교위치표준데이터」 | 수시 |
+| 학교 좌표 | 공공데이터포털 「전국초중등학교위치표준데이터」 + 학교알리미 「학교기본정보」(특수·각종학교) | 매월 자동 확인 |
 | 시군 경계 | 통계청 행정구역 경계 (공개 GeoJSON) | 행정구역 변경 시 |
 | 지역유형(도시·읍·면) | 학교 소재지 법정동코드 (가운데 3자리: 1xx 동 · 25x 읍 · 3xx 면) | 자동 판별 |
 
 **소규모학교 기준** — 교육부 적정규모학교 육성 권고기준(지역유형별 학생수 이하)을 기본값으로 사용합니다.
 2026년부터 시도교육청이 자체 기준을 정할 수 있으므로, 좌측 상단 › 설정에서 값을 바꿀 수 있습니다.
-울릉군은 도서 지역으로 보아 면·도서벽지 기준을 적용합니다.
+울릉군은 도서 지역으로 보아 면·도서벽지 기준을, 특수학교는 기준 미적용으로 처리합니다.
 
-**교육장님별 바로가기 링크** — 주소 끝에 `?office=경주`처럼 지원청 이름을 붙이면 해당 화면으로 바로 열립니다.
+**바로가기 링크** — 주소 끝에 `?office=경주`를 붙이면 해당 교육지원청 화면으로, `&theme=dark`를 더하면 어두운 화면으로 열립니다.
 """)
 
-st.markdown(f'<div class="gb-foot">경북교육 학교현황 상황판 · {VERSION}<br>'
-            f'{data_badge}</div>', unsafe_allow_html=True)
+st.markdown(f'<div class="gb-foot">경북교육 학교현황 상황판 · {VERSION}<br>{data_badge}</div>',
+            unsafe_allow_html=True)

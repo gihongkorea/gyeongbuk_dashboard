@@ -1,11 +1,11 @@
-# Streamlit 테마 — 경북교육 안전하이 상황판 계열 색
-# 저장소의 .streamlit/config.toml 위치에 두면 Streamlit Cloud에도 그대로 적용됩니다.
+# Streamlit 기본 테마 — 밝은 화면(SGIS 계열).
+# 어둡게 보기는 상단바의 '🌙 어둡게' 버튼이 화면 색을 바꿉니다.
 [theme]
-base = "dark"
-primaryColor = "#0168ff"
-backgroundColor = "#010e20"
-secondaryBackgroundColor = "#021730"
-textColor = "#e6edf7"
+base = "light"
+primaryColor = "#1d5fd1"
+backgroundColor = "#f3f5f9"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#1f2937"
 
 [client]
 toolbarMode = "minimal"
