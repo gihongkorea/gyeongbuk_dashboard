@@ -1129,8 +1129,10 @@ with left:
 with right:
     with st.container(key="p_map"):
         place = "경상북도 전역" if selected == ALL else selected
-        st.markdown(f'<div class="gb-ptitle">🗺️ <em>{place}</em> 지도'
-                    f'<small>시·군을 클릭하면 해당 교육지원청으로 이동합니다</small></div>',
+        # 전체 화면은 이름표 숫자가 무엇인지 제목 옆에 짧게 안내
+        map_hint = (f"숫자 = 소규모학교 비율({lvl_txt}) · 시·군을 누르면 해당 지원청으로 이동"
+                    if selected == ALL else "시·군을 클릭하면 해당 교육지원청으로 이동합니다")
+        st.markdown(f'<div class="gb-ptitle">🗺️ <em>{place}</em> 지도<small>{map_hint}</small></div>',
                     unsafe_allow_html=True)
         if geo is None:
             st.info(f"지도 표시에는 `{GEO_CSV}` 파일이 필요합니다.")
