@@ -447,18 +447,46 @@ def _split_paren(s):
     return int(m.group(1)), int(m.group(2) or 0)
 
 
-def _call_alimi_once(year: str, kind: str, sgg: str) -> list | None:
+def _mask_key(msg: str) -> str:
+    """오류 문구에 요청 주소(apiKey 포함)가 섞여 나오므로 키를 가린다."""
+    msg = str(msg)
+    if ALIMI_KEY:
+        msg = msg.replace(ALIMI_KEY, "***")
+    return re.sub(r"apiKey=[^&\s]+", "apiKey=***", msg)[:300]
+
+
+def _call_alimi_once(year: str, kind: str, sgg: str) -> list:
+    """
+    한 번 호출. 일시 오류(시간초과·5xx)는 1번 더 시도.
+    실패하면 '왜' 실패했는지 담은 예외를 던진다 (예전엔 None만 돌려줘서 원인을 알 수 없었음).
+    """
     params = {"apiKey": ALIMI_KEY, "apiType": "62", "pbanYr": year,
               "schulKndCode": kind, "sidoCode": "47", "sggCode": sgg}
-    res = requests.get("https://www.schoolinfo.go.kr/openApi.do", params=params, timeout=30)
-    res.raise_for_status()
+    err = None
+    for attempt in range(2):
+        try:
+            res = requests.get("https://www.schoolinfo.go.kr/openApi.do", params=params, timeout=30)
+            res.raise_for_status()
+            break
+        except requests.RequestException as e:
+            err = e
+            time.sleep(1.5)
+    else:
+        raise RuntimeError(f"접속 실패 ({type(err).__name__}): {_mask_key(err)}")
     try:
         data = res.json()
     except ValueError:
-        return None
-    if isinstance(data, dict) and "list" in data:
-        return data["list"] or []
-    return data if isinstance(data, list) else None
+        raise RuntimeError("JSON이 아닌 응답: " + _mask_key(res.text[:150].replace("\n", " ")))
+    if isinstance(data, dict):
+        if "list" in data:
+            return data["list"] or []
+        for v in data.values():
+            if isinstance(v, list):
+                return v
+        raise RuntimeError("예상 밖 응답 구조: " + _mask_key(str(data)[:150]))
+    if isinstance(data, list):
+        return data
+    raise RuntimeError("예상 밖 응답 형식")
 
 
 def _fill_special_counts(al: pd.DataFrame) -> pd.DataFrame:
@@ -488,18 +516,30 @@ def _finish_alimi(al: pd.DataFrame) -> pd.DataFrame:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def _fetch_alimi_live(code=None) -> pd.DataFrame:
-    year = None
+    year, probe_err = None, "공시 자료 없음"
     for y in (str(dt.date.today().year), str(dt.date.today().year - 1)):
-        if _call_alimi_once(y, "02", "47130"):
-            year = y
-            break
+        try:
+            if _call_alimi_once(y, "02", "47130"):
+                year = y
+                break
+        except RuntimeError as e:
+            probe_err = str(e)
     if year is None:
-        raise RuntimeError("알리미 공시연도 탐침 실패")
+        raise RuntimeError(f"공시연도 확인 단계 실패 — {probe_err}")
     jobs = [(s, k) for s in ALIMI_SGG for k in ALIMI_KIND]
     prog = st.progress(0.0, text=f"학교알리미 {year}년 공시 수집 중... (최초 1회, 약 1분)")
     rows = []
+    failed = []
     for i, (sgg, kind) in enumerate(jobs):
-        for r in (_call_alimi_once(year, kind, sgg) or []):
+        try:
+            got = _call_alimi_once(year, kind, sgg)
+        except RuntimeError as e:
+            failed.append(f"{ALIMI_SGG[sgg]} {ALIMI_KIND[kind]}: {e}")
+            if len(failed) > 3:      # 여러 번 연속 실패면 더 기다리지 않고 중단
+                prog.empty()
+                raise RuntimeError(f"호출 실패 {len(failed)}건 — 첫 오류: {failed[0]}")
+            got = []
+        for r in got:
             r["_학교급"], r["_시군구"], r["_공시연도"] = ALIMI_KIND[kind], ALIMI_SGG[sgg], year
             rows.append(r)
         prog.progress((i + 1) / len(jobs))
@@ -511,7 +551,7 @@ def _fetch_alimi_live(code=None) -> pd.DataFrame:
     al = _fill_special_counts(al)
     n_fail = int(al["학생수"].isna().sum())
     if len(al) < 800 or n_fail > len(al) * 0.05:
-        raise RuntimeError(f"알리미 수집 품질 미달({len(al)}건/실패{n_fail})")
+        raise RuntimeError(f"수집 결과 부족({len(al)}개교, 학생수 해석 실패 {n_fail}건, 호출 실패 {len(failed)}건)")
     return _finish_alimi(al)
 
 
@@ -745,11 +785,22 @@ with st.sidebar:
     alimi, alimi_src = None, "없음"
     if ALIMI_KEY:
         if st.toggle("학생수 실시간 조회 (학교알리미 API)", value=False,
-                     help="켜면 최신 공시를 직접 수집합니다. 최초 1회 약 1분, 이후 24시간 캐시."):
-            try:
-                alimi, alimi_src = _fetch_alimi_live(CODE_VERSION), "학교알리미 API 실시간"
-            except Exception:
-                st.warning("실시간 수집 실패 — 저장본으로 대체합니다.")
+                     help="켜면 최신 공시를 직접 수집합니다. 최초 1회 약 1분, 이후 24시간 캐시. "
+                          "저장본도 매월 2일 자동 갱신되므로 평소에는 꺼 두셔도 됩니다."):
+            # 원리: st.cache_data는 '실패'를 캐시하지 않는다 → 그대로 두면 클릭할 때마다
+            #       1분짜리 수집을 다시 시도한다. 실패 사유를 세션에 기억해 재시도를 막는다.
+            live_err = st.session_state.get("alimi_live_err")
+            if live_err is None:
+                try:
+                    alimi, alimi_src = _fetch_alimi_live(CODE_VERSION), "학교알리미 API 실시간"
+                except Exception as e:
+                    live_err = _mask_key(f"{e}")
+                    st.session_state["alimi_live_err"] = live_err
+            if live_err:
+                st.warning(f"실시간 수집 실패 — 저장본으로 대체합니다.\n\n**원인:** {live_err}")
+                if st.button("다시 시도", key="alimi_retry"):
+                    del st.session_state["alimi_live_err"]
+                    st.rerun()
     if alimi is None:
         alimi = load_alimi()
         alimi_src = "학교알리미 저장본" if alimi is not None else "없음"
