@@ -19,6 +19,7 @@
 """
 
 import os
+import re
 import sys
 import time
 import datetime as dt
@@ -130,6 +131,25 @@ def main() -> int:
             print(f"수기 입력 좌표 {len(manual)}곳 보존: {', '.join(manual['SCHUL_NM'])}")
             api = pd.concat([api, manual[api.columns.intersection(manual.columns)]],
                             ignore_index=True)
+    except FileNotFoundError:
+        pass
+
+    # 같은 캠퍼스의 과정별 학교 보완: 나이스에는 '한동글로벌학교(중)'처럼 과정이
+    # 붙은 이름이 따로 있지만 알리미에는 본교 이름만 있는 경우, 본교 좌표를 쓴다
+    try:
+        neis_names = pd.read_csv(NEIS_FILE, encoding="utf-8-sig")["SCHUL_NM"]
+        have = set(api["SCHUL_NM"])
+        extra = []
+        for nm in neis_names[~neis_names.isin(have)]:
+            base = re.sub(r"\((초|중|고)\)$", "", str(nm))
+            if base != nm and base in have:
+                row = api[api["SCHUL_NM"] == base].iloc[0].copy()
+                row["SCHUL_NM"] = nm
+                extra.append(row)
+        if extra:
+            print(f"같은 캠퍼스 과정별 학교 {len(extra)}곳 본교 좌표 적용: "
+                  + ", ".join(r["SCHUL_NM"] for r in extra))
+            api = pd.concat([api, pd.DataFrame(extra)], ignore_index=True)
     except FileNotFoundError:
         pass
 
