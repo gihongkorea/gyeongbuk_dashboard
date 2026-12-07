@@ -142,6 +142,16 @@ def main() -> int:
         df[["학급수", "특수학급수"]] = df["COL_SUM"].apply(
             lambda s: pd.Series(split_paren(s)))
 
+    # ── 특수학교 보정 ──
+    # 특수학교는 학생수·학급수를 부(유초등·중등·고등·전공과)별로 주고 합계를
+    # COL_SUM_FGR4(학생수 총계)·COL_SUM_4(학급수 총계)에 담는다 (명세서 55~56번).
+    # 일반 학교 칸(COL_FGR_SUM)이 비어 있으면 총계 칸으로 채운다.
+    def first_number(s):
+        return pd.to_numeric(s.astype(str).str.extract(r"^\s*(\d+(?:\.\d+)?)")[0], errors="coerce")
+    for target, src in (("학생수", "COL_SUM_FGR4"), ("학급수", "COL_SUM_4")):
+        if src in df.columns and target in df.columns:
+            df[target] = pd.to_numeric(df[target], errors="coerce").fillna(first_number(df[src]))
+
     # ── 품질 게이트: 이상하면 저장하지 않고 실패 ──
     # 원리: 무인 자동화에서 가장 위험한 것은 '조용히 나쁜 데이터로 교체'되는 것.
     #       부분 수집(서버 장애 등)이나 파싱 전멸이면 기존 CSV를 지키는 게 낫다.
