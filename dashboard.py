@@ -44,7 +44,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-VERSION = "v7.2 (톤 통일·상위 5개 그래프·지도 단계별 표시)"
+VERSION = "v7.3 (남색+웜그레이 톤·상위 5개 그래프·지도 단계별 표시)"
 
 try:
     API_KEY = st.secrets["NEIS_KEY"]
@@ -72,18 +72,18 @@ DEFAULT_TH = {
     "도시(동)": {"초등학교": 240, "중학교": 300, "고등학교": 300},
 }
 
-# ── 색 원칙 (v7.2 톤 통일) ──
-#   기본은 '파랑 한 계열', 눈길을 끌어야 하는 것(소규모·기준 근접)만 빨강·주황.
-#   → 화면에서 빨강이 보이면 곧 '관리가 필요한 곳'이라는 뜻이 되도록.
-BLUE = ["#dce8fb", "#b0cbf3", "#7aa6e8", "#4a80db", "#1f56b8"]   # 옅음 → 진함 (양·비율)
+# ── 색 원칙 (v7.3 남색 + 웜그레이) ──
+#   기본은 채도를 낮춘 '남색 한 계열' + 따뜻한 회색 바탕, 보조 포인트는 웜브라운 하나.
+#   눈길을 끌어야 하는 것(소규모·기준 근접)만 빨강·주황 → 빨강이 보이면 곧 '관리 필요'.
+RAMP = ["#e4e8f0", "#c3cbdc", "#93a1bf", "#5f729b", "#2f4170"]   # 옅음 → 진함 (양·비율)
 
 # 상태색: 상태에만 쓰고 항상 글자 라벨과 함께 (두 테마 공통). 적정은 파랑 계열로 '조용하게'
 STATUS = {
     "소규모":   {"color": "#e5484d", "icon": "🔴"},
     "기준 근접": {"color": "#f59e0b", "icon": "🟠"},
-    "적정":     {"color": "#7aa6e8", "icon": "🔵"},
-    "자료없음":  {"color": "#a3b1c6", "icon": "⚪"},
-    "기준 미적용": {"color": "#a3b1c6", "icon": "▫️"},
+    "적정":     {"color": "#93a1bf", "icon": "🔵"},
+    "자료없음":  {"color": "#c2bcb0", "icon": "⚪"},
+    "기준 미적용": {"color": "#c2bcb0", "icon": "▫️"},
 }
 
 # 지도 마커 안 글자 (이모지 대신 → 색이 한 톤으로 정리됨)
@@ -97,18 +97,20 @@ ALIMI_ALIAS = {"청송여자종합고등학교": "청송여자고등학교"}
 # 어둡게: 경북교육 안전하이 상황판 계열 (v6 디자인)
 THEMES = {
     "light": dict(
-        bg="#f3f5f9", panel="#ffffff", line="#e3e8ef", text="#1f2937", strong="#0f172a",
-        muted="#64748b", sub="#475569", head_bg="#ffffff", accent="#1d5fd1",
-        chip_bg="#eaf1ff", pill_bg="#f8fafc", pill_line="#e3e8ef", input_bg="#ffffff",
-        input_line="#cbd5e1", shadow="0 1px 3px rgba(16,24,40,.07)", grid="#eef2f7",
-        hover_bg="#ffffff", hover_line="#cbd5e1", sel="#1d5fd1", other="#cbd5e1",
-        vline="#64748b", track="#eef2f7", table_bg=None, table_text=None,
+        bg="#f4f1ea", panel="#fffdf9", line="#e6e0d4", text="#2b2a27", strong="#1c1b19",
+        muted="#7a756c", sub="#57534b", head_bg="#fffdf9", accent="#2c3e6b", accent2="#8a7760",
+        btn="#2c3e6b", btn_hover="#1f2d52",
+        chip_bg="#e8ebf2", pill_bg="#faf8f3", pill_line="#e6e0d4", input_bg="#fffdf9",
+        input_line="#d6cfc1", shadow="0 1px 3px rgba(60,45,20,.07)", grid="#efeae0",
+        hover_bg="#fffdf9", hover_line="#d6cfc1", sel="#3a5288", other="#d8d2c6",
+        vline="#7a756c", track="#efeae0", table_bg=None, table_text=None,
         mode_css="",   # 밝은 화면은 Streamlit 기본 안내 상자 색 그대로
         group={"도시형": "#257de0", "도농복합형": "#f47230", "농촌형": "#00b894"},
     ),
     "dark": dict(
         bg="#010e20", panel="#021730", line="#1a3d6d", text="#e6edf7", strong="#ffffff",
-        muted="#8aa0bd", sub="#c9d6ea", head_bg="#002b6d", accent="#39c5ff",
+        muted="#8aa0bd", sub="#c9d6ea", head_bg="#002b6d", accent="#39c5ff", accent2="#39c5ff",
+        btn="#1d5fd1", btn_hover="#174fb0",
         chip_bg="rgba(57,197,255,.14)", pill_bg="rgba(0,0,0,.2)", pill_line="rgba(255,255,255,.3)",
         input_bg="#06213f", input_line="#3a5a86", shadow="none", grid="#13325c",
         hover_bg="#0b2a55", hover_line="#1a3d6d", sel="#338ced", other="#2a3f5f",
@@ -120,10 +122,11 @@ THEMES = {
         group={"도시형": "#338ced", "도농복합형": "#e76624", "농촌형": "#00a888"},
     ),
 }
-# 요약 카드 머리띠 색: 파랑 한 계열 안에서 진하기만 다르게
-BAND = ["#1f56b8", "#2f6fd6", "#3f86ea"]
-# 시군 음영: 소규모학교 비율 (막대그래프와 같은 파랑 계열, 진할수록 높음)
-CHORO = BLUE
+# 요약 카드 머리띠 색: 남색 두 단계 + 웜브라운 포인트
+BAND = ["#24345c", "#3a5288", "#7a6a55"]
+BAND_BAR_DARK = ["#8496c4", "#9fb1dc", "#bba88c"]   # 어두운 화면에서 카드 속 작은 막대는 밝게 띄운 같은 색
+# 시군 음영: 소규모학교 비율 (막대그래프와 같은 남색 계열, 진할수록 높음)
+CHORO = RAMP
 
 
 def office_label(sg: str) -> str:
@@ -157,7 +160,7 @@ section[data-testid="stSidebar"] * { color: $text; }
   border-color: $input_line !important; }
 [data-baseweb="select"] > div, [data-baseweb="select"] > div > div { background-color: $input_bg !important; }
 [data-baseweb="select"] div, [data-baseweb="select"] input, [data-baseweb="select"] svg { color: $text !important; fill: $text; }
-[data-baseweb="tag"] { background-color: #1d5fd1 !important; }
+[data-baseweb="tag"] { background-color: $btn !important; }
 [data-baseweb="tag"] span { color: #fff !important; }
 [data-baseweb="popover"] ul, [data-baseweb="menu"] { background: $panel !important; }
 [data-baseweb="popover"] li { color: $text !important; }
@@ -200,10 +203,10 @@ $mode_css
   font-size:14px; font-weight:600; white-space:nowrap; background:$pill_bg; }
 .gb-pill i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
 .gb-pill b { font-size:15px; margin-left:4px; color:$strong; }
-.st-key-btn_all button { background:#1d5fd1 !important; color:#fff !important; border:0 !important;
+.st-key-btn_all button { background:$btn !important; color:#fff !important; border:0 !important;
   border-radius:10px !important; font-weight:700 !important; height:44px; }
 .st-key-btn_all button p { color:#fff !important; }
-.st-key-btn_all button:hover { background:#174fb0 !important; }
+.st-key-btn_all button:hover { background:$btn_hover !important; }
 .st-key-gb_header div[data-baseweb="select"] > div { border-radius:10px !important; min-height:44px;
   font-weight:700; }
 .st-key-gb_header .react-aria-ComboBox [role="group"] { border-radius:10px !important; min-height:44px; }
@@ -217,8 +220,8 @@ $mode_css
 /* ── 패널 ── */
 [class*="st-key-p_"] { background: $panel; border: 1px solid $line; border-radius: 14px;
   padding: 16px 20px 14px 20px; box-shadow: $shadow; }
-/* 패널 윗선: 모두 같은 강조색 하나 (v7.2 톤 통일) */
-.st-key-p_map, .st-key-p_compare, .st-key-p_status, .st-key-p_table { border-top: 3px solid $accent; }
+/* 패널 윗선: 모두 같은 보조색 하나 (밝게 = 웜브라운, 어둡게 = 하늘색) */
+.st-key-p_map, .st-key-p_compare, .st-key-p_status, .st-key-p_table { border-top: 3px solid $accent2; }
 .gb-ptitle { font-size: 17px; font-weight: 800; color:$strong; margin: 2px 0 6px 0; }
 .gb-ptitle em { font-style:normal; color:$accent; }
 .gb-ptitle small { font-size: 13px; font-weight: 500; color:$muted; margin-left:10px; }
@@ -230,7 +233,9 @@ $mode_css
   box-shadow: $shadow; display:flex; flex-direction:column; }
 .kc-top { background: var(--band); color:#fff; padding: 14px 18px 12px 18px; }
 .kc-chip { display:inline-block; font-size:12px; font-weight:700; padding:2px 9px; border-radius:6px;
-  background: rgba(0,0,0,.22); color:#fff; }
+  background: rgba(255,255,255,.18); color:#fff !important; }
+/* 진한 머리띠 위 글자는 항상 흰색 (페이지 공통 글자색 규칙이 span을 덮어써서 남색 카드에서 묻혔음) */
+.kc-top span, .kc-top small { color:#fff !important; }
 .kc-title { font-size:15px; font-weight:700; margin-top:8px; color:#fff; }
 .kc-title small { font-weight:500; opacity:.85; margin-left:4px; }
 .kc-val { font-size:32px; font-weight:800; line-height:1.15; margin-top:2px; color:#fff; }
@@ -1001,20 +1006,21 @@ st_total = sum(st_counts.values()) or 1
 stack = "".join(f'<i style="width:{c / st_total * 100:.1f}%;background:{STATUS[s]["color"]}"></i>'
                 for s, c in st_counts.items() if c)
 
+bar_col = BAND if MODE == "light" else BAND_BAR_DARK
 cards_html = f"""
 <div class="kc-grid">
   <div class="kc" style="--band:{BAND[0]}">
     <div class="kc-top"><span class="kc-chip">학교</span>
       <div class="kc-title">관내 학교 <small>{lvl_txt}</small></div>
       <div class="kc-val">{len(target):,}<span>개교</span></div></div>
-    <div class="kc-body">{bar_rows(cnt_by, BAND[0], "교")}
+    <div class="kc-body">{bar_rows(cnt_by, bar_col[0], "교")}
       <div class="kc-foot">지역유형 {area_txt}</div></div>
   </div>
   <div class="kc" style="--band:{BAND[1]}">
     <div class="kc-top"><span class="kc-chip">학생</span>
       <div class="kc-title">학생수 <small>{year_txt}공시</small></div>
       <div class="kc-val">{int(std_sum):,}<span>명</span></div></div>
-    <div class="kc-body">{bar_rows(std_by, BAND[1], "명")}
+    <div class="kc-body">{bar_rows(std_by, bar_col[1], "명")}
       <div class="kc-foot">학급당 <b>{per_cls:.1f}명</b>{cmp_cls}</div></div>
   </div>
   <div class="kc" style="--band:{BAND[2]}">
@@ -1145,7 +1151,7 @@ with right:
             # 지도는 별도 iframe 안에서 그려짐 → 페이지 CSS가 안 닿으므로 지도 안에 직접 스타일을 넣는다
             m.get_root().header.add_child(folium.Element("""<style>
               .gb-lbl { position:absolute; transform:translate(-50%,-50%); white-space:nowrap;
-                font:600 11px 'Pretendard','Noto Sans KR',sans-serif; color:#1e3a6b; text-align:center;
+                font:600 11px 'Pretendard','Noto Sans KR',sans-serif; color:#24345c; text-align:center;
                 text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 4px #fff; line-height:1.15; pointer-events:none; }
               .gb-lbl b { display:block; font-size:13px; font-weight:800; }
               .gb-lbl.hi { color:#fff; text-shadow:0 0 3px rgba(10,30,70,.85),0 0 5px rgba(10,30,70,.6); }
@@ -1165,7 +1171,7 @@ with right:
                         g = int(grade.get(sg, 0)) if sg in grade.index else 0
                         return {"fillColor": CHORO[g], "fillOpacity": 0.78, "color": "#ffffff", "weight": 1.5}
                     if sg == selected:    # 선택 지역: 채우기 없이 진한 파랑 테두리만
-                        return {"fillOpacity": 0.0, "color": BLUE[4], "weight": 3.5}
+                        return {"fillOpacity": 0.0, "color": RAMP[4], "weight": 3.5}
                     return {"fillOpacity": 0.0, "color": "#8a9bb3", "weight": 1, "dashArray": "4"}
 
                 if selected == ALL:
@@ -1180,7 +1186,7 @@ with right:
                         else:
                             f["properties"]["요약"] = sg
                     folium.GeoJson(bnd, style_function=bstyle,
-                                   highlight_function=lambda f: {"color": BLUE[4], "weight": 3, "fillOpacity": 0.9},
+                                   highlight_function=lambda f: {"color": RAMP[4], "weight": 3, "fillOpacity": 0.9},
                                    tooltip=folium.GeoJsonTooltip(fields=["요약"], labels=False)).add_to(m)
                     # 첫 화면은 육지 경북에 맞춤 (울릉까지 넣으면 지도가 한반도 전체로 작아짐)
                     pts = [feature_bounds(boundaries, sg) for sg in offices.index if sg != "울릉군"]
@@ -1201,7 +1207,7 @@ with right:
                             icon_size=(0, 0), icon_anchor=(0, 0))).add_to(m)
                 else:
                     folium.GeoJson(boundaries, style_function=bstyle,
-                                   highlight_function=lambda f: {"color": BLUE[4], "weight": 3}).add_to(m)
+                                   highlight_function=lambda f: {"color": RAMP[4], "weight": 3}).add_to(m)
                     b = feature_bounds(boundaries, selected)
                     if b:
                         m.fit_bounds(b, padding=(10, 10))

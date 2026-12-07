@@ -2,10 +2,10 @@
 # 어둡게 보기는 상단바의 '🌙 어둡게' 버튼이 화면 색을 바꿉니다.
 [theme]
 base = "light"
-primaryColor = "#1d5fd1"
-backgroundColor = "#f3f5f9"
-secondaryBackgroundColor = "#ffffff"
-textColor = "#1f2937"
+primaryColor = "#2c3e6b"
+backgroundColor = "#f4f1ea"
+secondaryBackgroundColor = "#fffdf9"
+textColor = "#2b2a27"
 
 [client]
 toolbarMode = "minimal"
