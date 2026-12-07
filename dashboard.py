@@ -44,7 +44,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-VERSION = "v7.1 (어두운 화면 입력칸·안내 상자 수정·실시간 조회 실패 원인 표시)"
+VERSION = "v7.2 (톤 통일·상위 5개 그래프·지도 단계별 표시)"
 
 try:
     API_KEY = st.secrets["NEIS_KEY"]
@@ -72,17 +72,22 @@ DEFAULT_TH = {
     "도시(동)": {"초등학교": 240, "중학교": 300, "고등학교": 300},
 }
 
-# 상태색: 상태에만 쓰고 항상 글자 라벨과 함께 (두 테마 공통)
+# ── 색 원칙 (v7.2 톤 통일) ──
+#   기본은 '파랑 한 계열', 눈길을 끌어야 하는 것(소규모·기준 근접)만 빨강·주황.
+#   → 화면에서 빨강이 보이면 곧 '관리가 필요한 곳'이라는 뜻이 되도록.
+BLUE = ["#dce8fb", "#b0cbf3", "#7aa6e8", "#4a80db", "#1f56b8"]   # 옅음 → 진함 (양·비율)
+
+# 상태색: 상태에만 쓰고 항상 글자 라벨과 함께 (두 테마 공통). 적정은 파랑 계열로 '조용하게'
 STATUS = {
-    "소규모":   {"color": "#dc3c3d", "icon": "🔴"},
-    "기준 근접": {"color": "#f2a600", "icon": "🟠"},
-    "적정":     {"color": "#0aac23", "icon": "🟢"},
-    "자료없음":  {"color": "#94a3b8", "icon": "⚪"},
-    "기준 미적용": {"color": "#8b9bb4", "icon": "▫️"},
+    "소규모":   {"color": "#e5484d", "icon": "🔴"},
+    "기준 근접": {"color": "#f59e0b", "icon": "🟠"},
+    "적정":     {"color": "#7aa6e8", "icon": "🔵"},
+    "자료없음":  {"color": "#a3b1c6", "icon": "⚪"},
+    "기준 미적용": {"color": "#a3b1c6", "icon": "▫️"},
 }
 
-KIND_EMOJI = {"초등학교": "🎒", "중학교": "📘", "고등학교": "🎓", "특수학교": "♿", "기타": "📚"}
-MIXED_EMOJI = "🏫"
+# 지도 마커 안 글자 (이모지 대신 → 색이 한 톤으로 정리됨)
+KIND_CHAR = {"초등학교": "초", "중학교": "중", "고등학교": "고", "특수학교": "특", "기타": "기"}
 LEVELS = ["초등학교", "중학교", "고등학교", "특수학교"]
 SIZE_LEVELS = ["초등학교", "중학교", "고등학교"]
 ALIMI_ALIAS = {"청송여자종합고등학교": "청송여자고등학교"}
@@ -115,10 +120,10 @@ THEMES = {
         group={"도시형": "#338ced", "도농복합형": "#e76624", "농촌형": "#00a888"},
     ),
 }
-# 요약 카드 머리띠 색 (SGIS 카드처럼 청록·파랑·보라)
-BAND = ["#12a594", "#3858e9", "#6c4ee0"]
-# 시군 음영: 소규모학교 비율 (주황 한 계열, 옅을수록 낮음)
-CHORO = ["#fde7d2", "#fbc79e", "#f7a065", "#ee7a35", "#d9531e"]
+# 요약 카드 머리띠 색: 파랑 한 계열 안에서 진하기만 다르게
+BAND = ["#1f56b8", "#2f6fd6", "#3f86ea"]
+# 시군 음영: 소규모학교 비율 (막대그래프와 같은 파랑 계열, 진할수록 높음)
+CHORO = BLUE
 
 
 def office_label(sg: str) -> str:
@@ -205,13 +210,15 @@ $mode_css
 .st-key-gb_header .react-aria-ComboBox input { font-weight:700; }
 .st-key-dark_mode label p { font-weight:700; white-space:nowrap; }
 
+.gb-ramp { display:inline-flex; vertical-align:middle; margin-right:4px; }
+.gb-ramp i { width:16px; height:10px; display:inline-block; }
+.gb-ramp i:first-child { border-radius:3px 0 0 3px; } .gb-ramp i:last-child { border-radius:0 3px 3px 0; }
+
 /* ── 패널 ── */
 [class*="st-key-p_"] { background: $panel; border: 1px solid $line; border-radius: 14px;
   padding: 16px 20px 14px 20px; box-shadow: $shadow; }
-.st-key-p_map     { border-top: 3px solid #1d5fd1; }
-.st-key-p_compare { border-top: 3px solid #12a594; }
-.st-key-p_status  { border-top: 3px solid #6c4ee0; }
-.st-key-p_table   { border-top: 3px solid #f2a600; }
+/* 패널 윗선: 모두 같은 강조색 하나 (v7.2 톤 통일) */
+.st-key-p_map, .st-key-p_compare, .st-key-p_status, .st-key-p_table { border-top: 3px solid $accent; }
 .gb-ptitle { font-size: 17px; font-weight: 800; color:$strong; margin: 2px 0 6px 0; }
 .gb-ptitle em { font-style:normal; color:$accent; }
 .gb-ptitle small { font-size: 13px; font-weight: 500; color:$muted; margin-left:10px; }
@@ -682,6 +689,33 @@ def feature_bounds(boundaries, sg):
     return [[min(lats), min(lngs)], [max(lats), max(lngs)]]
 
 
+def feature_center(boundaries, sg):
+    """
+    시군 이름표 위치: 가장 큰 조각(본토)의 면적 중심.
+    다각형 넓이 공식(신발끈 공식)으로 무게중심을 구하고, 혹시 경계 밖이면 꼭짓점 평균으로.
+    """
+    best, best_a = None, 0
+    for f in boundaries["features"]:
+        if f["properties"]["시군"] != sg:
+            continue
+        for poly in _rings(f["geometry"]):
+            ring = poly[0]
+            a = cx = cy = 0.0
+            for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+                cr = x1 * y2 - x2 * y1
+                a += cr
+                cx += (x1 + x2) * cr
+                cy += (y1 + y2) * cr
+            if abs(a) > best_a:
+                best_a, best = abs(a), (ring, cx / (3 * a), cy / (3 * a))
+    if not best:
+        return None
+    ring, x, y = best
+    if not _point_in_ring(x, y, ring):
+        x, y = sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring)
+    return [y, x]
+
+
 def _point_in_ring(x, y, ring):
     """레이캐스팅: 점에서 오른쪽으로 쏜 선이 경계를 홀수 번 지나면 안쪽."""
     inside, j = False, len(ring) - 1
@@ -1013,22 +1047,41 @@ with left:
 
     with st.container(key="p_compare"):
         if selected == ALL:
-            st.markdown('<div class="gb-ptitle">📊 교육지원청별 소규모학교 비율'
-                        f'<small>{lvl_txt} 기준 · 막대에 마우스를 올리면 상세</small></div>',
+            # 22개 막대를 한꺼번에 보이면 눈이 갈 곳이 없다 → '상위 5곳'만 크게, 나머지는 펼치기
+            TOP_N = 5
+            dom_avg = offices["소규모"].sum() / offices["학교수"].sum() * 100
+            st.markdown(f'<div class="gb-ptitle">📊 소규모학교 비율 <em>상위 {TOP_N}개</em> 교육지원청'
+                        f'<small>{lvl_txt} 기준 · 점선 = 경북 평균 {dom_avg:.0f}%</small></div>',
                         unsafe_allow_html=True)
-            t = offices.sort_values("소규모비율")
-            fig = go.Figure()
-            for g, col in T["group"].items():
-                d = t[t["그룹"] == g]
-                fig.add_bar(x=d["소규모비율"], y=d["지원청"].str.replace("교육지원청", ""),
-                            orientation="h", name=g, marker=dict(color=col, cornerradius=4),
-                            customdata=np.c_[d["소규모"], d["학교수"]],
-                            hovertemplate="%{y}: 소규모 %{customdata[0]}/%{customdata[1]}교 "
-                                          "(%{x:.0f}%)<extra>" + g + "</extra>")
-            fig.update_yaxes(categoryorder="array",
-                             categoryarray=list(t["지원청"].str.replace("교육지원청", "")))
-            fig.update_xaxes(ticksuffix="%")
-            st.plotly_chart(style_fig(fig, 560), width="stretch", config=PLOT_CFG)
+
+            def ratio_chart(t, height, show_text):
+                """비율 막대 (한 가지 파랑). 지역유형은 색 대신 이름 아래 작은 글씨로."""
+                t = t.sort_values("소규모비율")
+                labels = [f"<b>{sg.replace('교육지원청', '')}</b><br><span style='font-size:10px'>{g}</span>"
+                          for sg, g in zip(t["지원청"], t["그룹"])] if show_text else \
+                         list(t["지원청"].str.replace("교육지원청", ""))
+                fig = go.Figure(go.Bar(
+                    x=t["소규모비율"], y=labels, orientation="h",
+                    marker=dict(color=T["sel"], cornerradius=4),
+                    text=[f"{v:.0f}%  ({s}/{n}교)" for v, s, n in zip(t["소규모비율"], t["소규모"], t["학교수"])]
+                    if show_text else None,
+                    textposition="outside", textfont=dict(color=T["strong"], size=13), cliponaxis=False,
+                    customdata=np.c_[t["소규모"], t["학교수"], t["그룹"]],
+                    hovertemplate="%{customdata[2]} · 소규모 %{customdata[0]}/%{customdata[1]}교 "
+                                  "(%{x:.0f}%)<extra></extra>"))
+                fig.add_vline(x=dom_avg, line_dash="dash", line_color=T["vline"], line_width=1.5)
+                fig.update_xaxes(ticksuffix="%", range=[0, 118 if show_text else 100])
+                fig.update_layout(bargap=0.35)
+                return style_fig(fig, height)
+
+            top = offices.nlargest(TOP_N, "소규모비율")
+            st.plotly_chart(ratio_chart(top, 60 + 56 * TOP_N, True), width="stretch", config=PLOT_CFG)
+            with st.expander(f"나머지 {len(offices) - TOP_N}개 지원청까지 전체 보기"):
+                st.plotly_chart(ratio_chart(offices, 40 + 24 * len(offices), False),
+                                width="stretch", config=PLOT_CFG, key="ratio_all")
+                st.markdown('<div class="gb-note">막대에 마우스를 올리면 지역유형·학교 수가 보입니다. '
+                            '지역유형: 군 = 농촌형 · 초중 학생 1.4만 명 이상 시 = 도시형 · 그 외 시 = 도농복합형</div>',
+                            unsafe_allow_html=True)
         else:
             my_grp = offices.loc[selected, "그룹"] if selected in offices.index else None
             st.markdown(f'<div class="gb-ptitle">📊 비슷한 지원청과 비교 <em>({my_grp})</em>'
@@ -1084,7 +1137,20 @@ with right:
         else:
             mapped_src = match_coords(scope.reset_index(drop=True), geo)
             mapped = mapped_src.dropna(subset=["위도", "경도"]).copy()
-            m = folium.Map(location=[36.35, 128.75], zoom_start=8, tiles="OpenStreetMap", control_scale=True)
+            # zoom_snap=0.25: 확대 단계를 1/4씩 → 경북이 지도 칸에 꽉 차게 맞춰진다
+            m = folium.Map(location=[36.35, 128.75], zoom_start=8, tiles="OpenStreetMap",
+                           control_scale=True, zoom_snap=0.25)
+            # 지도는 별도 iframe 안에서 그려짐 → 페이지 CSS가 안 닿으므로 지도 안에 직접 스타일을 넣는다
+            m.get_root().header.add_child(folium.Element("""<style>
+              .gb-lbl { position:absolute; transform:translate(-50%,-50%); white-space:nowrap;
+                font:600 11px 'Pretendard','Noto Sans KR',sans-serif; color:#1e3a6b; text-align:center;
+                text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 4px #fff; line-height:1.15; pointer-events:none; }
+              .gb-lbl b { display:block; font-size:13px; font-weight:800; }
+              .gb-lbl.hi { color:#fff; text-shadow:0 0 3px rgba(10,30,70,.85),0 0 5px rgba(10,30,70,.6); }
+              .gb-mk { display:flex; align-items:center; justify-content:center; border-radius:999px;
+                color:#fff; font:800 12px 'Pretendard','Noto Sans KR',sans-serif; letter-spacing:-.5px;
+                border:2px solid #fff; box-shadow:0 1px 4px rgba(15,35,70,.35); box-sizing:border-box; }
+            </style>"""))
 
             if boundaries is not None:
                 rate = offices["소규모비율"]
@@ -1093,61 +1159,91 @@ with right:
 
                 def bstyle(feature):
                     sg = feature["properties"]["시군"]
-                    if selected == ALL:   # 도 전체: 소규모 비율 5단계 (주황 계열, 진할수록 높음)
+                    if selected == ALL:   # 도 전체: 소규모 비율 5단계 (파랑 계열, 진할수록 높음)
                         g = int(grade.get(sg, 0)) if sg in grade.index else 0
-                        return {"fillColor": CHORO[g], "fillOpacity": 0.62, "color": "#9a7b62", "weight": 1}
-                    if sg == selected:    # 선택 지역: 채우기 없이 주황 테두리만
-                        return {"fillOpacity": 0.0, "color": "#ff6a00", "weight": 3}
-                    return {"fillOpacity": 0.0, "color": "#6b7c93", "weight": 1, "dashArray": "4"}
+                        return {"fillColor": CHORO[g], "fillOpacity": 0.78, "color": "#ffffff", "weight": 1.5}
+                    if sg == selected:    # 선택 지역: 채우기 없이 진한 파랑 테두리만
+                        return {"fillOpacity": 0.0, "color": BLUE[4], "weight": 3.5}
+                    return {"fillOpacity": 0.0, "color": "#8a9bb3", "weight": 1, "dashArray": "4"}
 
-                folium.GeoJson(boundaries, style_function=bstyle,
-                               highlight_function=lambda f: {"color": "#1d5fd1", "weight": 3}).add_to(m)
-                if selected != ALL:
+                if selected == ALL:
+                    # 시군에 마우스를 올리면 요약 (경계 데이터 복사본에 설명 글을 붙여 툴팁으로)
+                    bnd = json.loads(json.dumps(boundaries))
+                    for f in bnd["features"]:
+                        sg = f["properties"]["시군"]
+                        if sg in offices.index:
+                            o = offices.loc[sg]
+                            f["properties"]["요약"] = (f"{office_label(sg)} · 소규모 {int(o['소규모'])}/"
+                                                     f"{int(o['학교수'])}교 ({o['소규모비율']:.0f}%) · 클릭하면 상세")
+                        else:
+                            f["properties"]["요약"] = sg
+                    folium.GeoJson(bnd, style_function=bstyle,
+                                   highlight_function=lambda f: {"color": BLUE[4], "weight": 3, "fillOpacity": 0.9},
+                                   tooltip=folium.GeoJsonTooltip(fields=["요약"], labels=False)).add_to(m)
+                    # 첫 화면은 육지 경북에 맞춤 (울릉까지 넣으면 지도가 한반도 전체로 작아짐)
+                    pts = [feature_bounds(boundaries, sg) for sg in offices.index if sg != "울릉군"]
+                    pts = [b for b in pts if b]
+                    if pts:
+                        m.fit_bounds([[min(b[0][0] for b in pts), min(b[0][1] for b in pts)],
+                                      [max(b[1][0] for b in pts), max(b[1][1] for b in pts)]], padding=(8, 8))
+                    # 시군마다 '이름 + 비율' 이름표 하나씩 = 전체 화면의 '큰 데이터'
+                    # interactive=False → 이름표를 눌러도 아래 지도 클릭으로 전달되어 지원청 이동이 된다
+                    for sg in offices.index:
+                        c = feature_center(boundaries, sg)
+                        if not c:
+                            continue
+                        hi = int(grade.get(sg, 0)) >= 3   # 진한 칸 위에는 흰 글씨
+                        folium.Marker(c, interactive=False, icon=folium.DivIcon(
+                            html=(f'<div class="gb-lbl{" hi" if hi else ""}">{sg[:-1]}'
+                                  f'<b>{offices.loc[sg, "소규모비율"]:.0f}%</b></div>'),
+                            icon_size=(0, 0), icon_anchor=(0, 0))).add_to(m)
+                else:
+                    folium.GeoJson(boundaries, style_function=bstyle,
+                                   highlight_function=lambda f: {"color": BLUE[4], "weight": 3}).add_to(m)
                     b = feature_bounds(boundaries, selected)
                     if b:
                         m.fit_bounds(b, padding=(10, 10))
 
-            # ── 학교 마커: 이모지(학교급) + 상태 점 + 크기(학생수) ──
-            mapped["_g위"], mapped["_g경"] = mapped["위도"].round(4), mapped["경도"].round(4)
-            sev = {"소규모": 3, "기준 근접": 2, "적정": 1, "자료없음": 0, "기준 미적용": 0}
-            markers = []
-            for _, grp in mapped.groupby(["_g위", "_g경"]):
-                lat, lng = grp["위도"].mean(), grp["경도"].mean()
-                n_std = grp["학생수"].sum(min_count=1)
-                worst = max(grp["상태"], key=lambda s: sev.get(s, 0))
-                emoji = KIND_EMOJI.get(grp.iloc[0]["학교급"], "📚") if len(grp) == 1 else MIXED_EMOJI
-                size = 16 if pd.isna(n_std) else int(min(14 + (n_std ** 0.5) / 2.4, 32))
-                if selected == ALL:
-                    size = max(12, size - 6)
-                names = " · ".join(grp["SCHUL_NM"])
-                std_txt = "" if pd.isna(n_std) else f" · {int(n_std):,}명"
-                tip = f"{names}{std_txt}" + ("" if worst in ("기준 미적용", "자료없음") else f" · {worst}")
-                lines = []
-                for r in grp.itertuples():
-                    extra = "" if pd.isna(r.학생수) else f" · {int(r.학생수):,}명/{int(r.학급수)}학급"
-                    base = "" if pd.isna(r.기준) else f"기준 {int(r.기준)}명({r.지역유형}) · "
-                    # 상태는 학교 이름 아래 별도 줄로 (줄바꿈이 글자 중간에서 끊기지 않게)
-                    lines.append(f'<div style="margin-bottom:6px"><b>{r.SCHUL_NM}</b> '
-                                 f'<small>({r.학교급}{extra})</small><br>'
-                                 f'<small style="color:#555">{base}'
-                                 f'<span style="color:{STATUS[r.상태]["color"]}">●</span> {r.상태}</small></div>')
-                popup = "".join(lines) + f"<small style='color:#777'>{grp.iloc[0]['ORG_RDNMA']}</small>"
-                dot = ""
-                if worst in ("소규모", "기준 근접"):
-                    dot = (f'<span style="position:absolute;top:-3px;right:-5px;width:10px;height:10px;'
-                           f'border-radius:50%;background:{STATUS[worst]["color"]};border:1.5px solid #fff;"></span>')
-                markers.append((size, lat, lng, emoji, dot, popup, tip))
+            # ── 학교 마커: 지원청을 고른 뒤에만 (전체 화면 733개는 점이 너무 빽빽함) ──
+            #    원 색 = 상태(소규모 빨강·근접 주황·적정 파랑), 원 안 글자 = 학교급, 원 크기 = 학생수
+            if selected != ALL:
+                mapped["_g위"], mapped["_g경"] = mapped["위도"].round(4), mapped["경도"].round(4)
+                sev = {"소규모": 3, "기준 근접": 2, "적정": 1, "자료없음": 0, "기준 미적용": 0}
+                markers = []
+                for _, grp in mapped.groupby(["_g위", "_g경"]):
+                    lat, lng = grp["위도"].mean(), grp["경도"].mean()
+                    n_std = grp["학생수"].sum(min_count=1)
+                    worst = max(grp["상태"], key=lambda s: sev.get(s, 0))
+                    chars = "".join(dict.fromkeys(KIND_CHAR.get(k, "기") for k in grp["학교급"]))
+                    size = 20 if pd.isna(n_std) else int(min(18 + (n_std ** 0.5) / 2.2, 38))
+                    names = " · ".join(grp["SCHUL_NM"])
+                    std_txt = "" if pd.isna(n_std) else f" · {int(n_std):,}명"
+                    tip = f"{names}{std_txt}" + ("" if worst in ("기준 미적용", "자료없음") else f" · {worst}")
+                    lines = []
+                    for r in grp.itertuples():
+                        extra = "" if pd.isna(r.학생수) else f" · {int(r.학생수):,}명/{int(r.학급수)}학급"
+                        base = "" if pd.isna(r.기준) else f"기준 {int(r.기준)}명({r.지역유형}) · "
+                        # 상태는 학교 이름 아래 별도 줄로 (줄바꿈이 글자 중간에서 끊기지 않게)
+                        lines.append(f'<div style="margin-bottom:6px"><b>{r.SCHUL_NM}</b> '
+                                     f'<small>({r.학교급}{extra})</small><br>'
+                                     f'<small style="color:#555">{base}'
+                                     f'<span style="color:{STATUS[r.상태]["color"]}">●</span> {r.상태}</small></div>')
+                    popup = "".join(lines) + f"<small style='color:#777'>{grp.iloc[0]['ORG_RDNMA']}</small>"
+                    markers.append((size, lat, lng, chars, STATUS[worst]["color"], sev.get(worst, 0), popup, tip))
 
-            for size, lat, lng, emoji, dot, popup, tip in sorted(markers, key=lambda t: -t[0]):
-                folium.Marker(
-                    [lat, lng],
-                    icon=folium.DivIcon(
-                        html=(f'<div style="position:relative;font-size:{size}px;line-height:1;'
-                              f'text-shadow:0 0 3px #fff,0 0 5px #fff;">{emoji}{dot}</div>'),
-                        icon_size=(size, size), icon_anchor=(size // 2, size // 2)),
-                    z_index_offset=int((40 - size) * 100),
-                    popup=folium.Popup(popup, max_width=340), tooltip=tip,
-                ).add_to(m)
+                # 큰 원부터 그리고, 주의 대상(빨강·주황)은 위로 올려 가려지지 않게
+                for size, lat, lng, chars, col, sv, popup, tip in sorted(markers, key=lambda t: -t[0]):
+                    w = size + (len(chars) - 1) * size * 0.45
+                    fs = max(10, int(size * (0.5 if len(chars) == 1 else 0.42)))
+                    folium.Marker(
+                        [lat, lng],
+                        icon=folium.DivIcon(
+                            html=(f'<div class="gb-mk" style="width:{w:.0f}px;height:{size}px;'
+                                  f'background:{col};font-size:{fs}px;">{chars}</div>'),
+                            icon_size=(int(w), size), icon_anchor=(int(w) // 2, size // 2)),
+                        z_index_offset=sv * 1000 + int((40 - size) * 10),
+                        popup=folium.Popup(popup, max_width=340), tooltip=tip,
+                    ).add_to(m)
 
             map_h = 860 if selected == ALL else 820
             out = st_folium(m, height=map_h, use_container_width=True,
@@ -1163,15 +1259,20 @@ with right:
                         st.session_state["pending_office"] = sg
                         st.rerun()
 
-            legend = "&nbsp;&nbsp;".join(f"{e} {k}" for k, e in KIND_EMOJI.items())
-            legend += (f"&nbsp;&nbsp;{MIXED_EMOJI} 병설 &nbsp;|&nbsp; "
-                       f'<span style="color:{STATUS["소규모"]["color"]}">●</span> 소규모 '
-                       f'<span style="color:{STATUS["기준 근접"]["color"]}">●</span> 기준 근접 '
-                       "(아이콘 오른쪽 위 점) &nbsp;|&nbsp; 아이콘 크기 = 학생수")
             if selected == ALL:
-                legend += " &nbsp;|&nbsp; 시군 색 = 소규모학교 비율(진할수록 높음, 5단계)"
+                edges = rate.quantile([0, .2, .4, .6, .8, 1]).round().astype(int).tolist()
+                chips = "".join(f'<i style="background:{c}"></i>' for c in CHORO)
+                legend = (f'<span class="gb-ramp">{chips}</span> 소규모학교 비율 '
+                          f'{edges[0]}% → {edges[-1]}% (진할수록 높음, 5단계) &nbsp;|&nbsp; '
+                          '시군을 누르면 학교별 위치가 나타납니다')
+                if "울릉군" in offices.index:   # 첫 화면은 육지에 맞췄으므로 울릉은 글로 안내
+                    legend += f" &nbsp;|&nbsp; 울릉 {offices.loc['울릉군', '소규모비율']:.0f}%(동쪽 바다, 지도 밖)"
+            else:
+                dots = " ".join(f'<span style="color:{STATUS[k]["color"]}">●</span> {k}'
+                                for k in ["소규모", "기준 근접", "적정"])
+                legend = f"원 색: {dots} &nbsp;|&nbsp; 원 안 글자 = 학교급(초·중·고·특) &nbsp;|&nbsp; 원 크기 = 학생수"
             n_miss = len(mapped_src) - len(mapped)
-            if n_miss:
+            if n_miss and selected != ALL:
                 legend += f" &nbsp;|&nbsp; 좌표 없는 학교 {n_miss}곳"
             st.markdown(f'<div class="gb-note">{legend}</div>', unsafe_allow_html=True)
 
