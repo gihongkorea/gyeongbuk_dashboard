@@ -16,6 +16,7 @@
 실행:  python -m streamlit run dashboard.py
 """
 
+import os
 import re
 import json
 import time
@@ -39,7 +40,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",   # 설정은 숨겨두고 상황판을 넓게
 )
 
-VERSION = "v6.0 (교육장별 상황판·지역유형 기준·디자인 개편)"
+VERSION = "v6.1 (파일 갱신 자동 반영·특수학교 집계)"
 
 try:
     API_KEY = st.secrets["NEIS_KEY"]
@@ -80,6 +81,7 @@ STATUS = {
     "기준 근접": {"color": "#fbb315", "icon": "🟠"},
     "적정":     {"color": "#0aac23", "icon": "🟢"},
     "자료없음":  {"color": "#5c6b80", "icon": "⚪"},
+    "기준 미적용": {"color": "#6f86a6", "icon": "▫️"},   # 특수학교 등 (적정규모 기준 대상 아님)
 }
 # 비교 그룹 색 (범주색 고정 순서: 파랑 → 주황 → 청록)
 GROUP_COLOR = {"도시형": "#338ced", "도농복합형": "#e76624", "농촌형": "#00a888"}
@@ -87,7 +89,8 @@ C_SELECTED, C_OTHER = "#338ced", "#2a3f5f"
 
 KIND_EMOJI = {"초등학교": "🎒", "중학교": "📘", "고등학교": "🎓", "특수학교": "♿", "기타": "📚"}
 MIXED_EMOJI = "🏫"
-LEVELS = ["초등학교", "중학교", "고등학교"]
+LEVELS = ["초등학교", "중학교", "고등학교", "특수학교"]
+SIZE_LEVELS = ["초등학교", "중학교", "고등학교"]   # 적정규모 기준이 있는 학교급
 
 ALIMI_ALIAS = {"청송여자종합고등학교": "청송여자고등학교"}
 
@@ -188,6 +191,19 @@ def read_csv_any_encoding(path: str) -> pd.DataFrame:
     raise UnicodeDecodeError("csv", b"", 0, 1, "지원 인코딩 없음")
 
 
+def file_version(path: str):
+    """
+    파일의 마지막 수정 시각. 캐시 함수의 인자로 넘겨 '캐시 열쇠'로 쓴다.
+    원리: st.cache_data는 인자가 같으면 저장해 둔 결과를 그대로 돌려준다.
+    인자가 없으면 파일이 바뀌어도 처음 읽은 내용을 계속 쓰게 되므로(v6.0 문제),
+    수정 시각을 인자로 넘겨 파일이 갱신되면 열쇠가 바뀌어 다시 읽게 한다.
+    """
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
 def norm_addr(s: pd.Series) -> pd.Series:
     """주소 정규화: 괄호 이하 제거 + 공백 제거 (표기 차이 흡수)."""
     return (s.astype(str).str.split("(").str[0]
@@ -234,7 +250,7 @@ def _fetch_neis_live() -> pd.DataFrame:
 
 
 @st.cache_data
-def _read_neis_csv() -> pd.DataFrame:
+def _read_neis_csv(version=None) -> pd.DataFrame:
     return read_csv_any_encoding("gyeongbuk_schools.csv")
 
 
@@ -242,12 +258,12 @@ def load_neis() -> tuple[pd.DataFrame, str]:
     try:
         return _derive_neis(_fetch_neis_live()), "나이스 API 실시간"
     except Exception:
-        return _derive_neis(_read_neis_csv()), "나이스 저장본"
+        return _derive_neis(_read_neis_csv(file_version("gyeongbuk_schools.csv"))), "나이스 저장본"
 
 
 # ── 위치표준데이터(좌표) ──
 @st.cache_data
-def _load_geo_impl() -> pd.DataFrame:
+def _load_geo_impl(version=None) -> pd.DataFrame:
     geo = read_csv_any_encoding(GEO_CSV)
     lat_col = next(c for c in geo.columns if "위도" in c)
     lng_col = next(c for c in geo.columns if "경도" in c)
@@ -278,7 +294,7 @@ def _load_geo_impl() -> pd.DataFrame:
 
 def load_geo() -> pd.DataFrame | None:
     try:
-        return _load_geo_impl()
+        return _load_geo_impl(file_version(GEO_CSV))
     except (FileNotFoundError, StopIteration):
         return None
 
@@ -317,20 +333,20 @@ def match_coords(view: pd.DataFrame, geo: pd.DataFrame) -> pd.DataFrame:
 
 
 @st.cache_data
-def _read_boundaries() -> dict:
+def _read_boundaries(version=None) -> dict:
     with open(BOUNDARY_GEOJSON, encoding="utf-8") as f:
         return json.load(f)
 
 
 def load_boundaries() -> dict | None:
     try:
-        return _read_boundaries()
+        return _read_boundaries(file_version(BOUNDARY_GEOJSON))
     except FileNotFoundError:
         return None
 
 
 @st.cache_data
-def _load_special_impl() -> pd.DataFrame:
+def _load_special_impl(version=None) -> pd.DataFrame:
     sp = read_csv_any_encoding(SPECIAL_CSV)
     sp["위도"] = pd.to_numeric(sp["위도"], errors="coerce")
     sp["경도"] = pd.to_numeric(sp["경도"], errors="coerce")
@@ -339,7 +355,7 @@ def _load_special_impl() -> pd.DataFrame:
 
 def load_special() -> pd.DataFrame | None:
     try:
-        return _load_special_impl()
+        return _load_special_impl(file_version(SPECIAL_CSV))
     except FileNotFoundError:
         return None
 
@@ -353,7 +369,7 @@ ALIMI_SGG = {
     "47830": "고령군", "47840": "성주군", "47850": "칠곡군", "47900": "예천군",
     "47920": "봉화군", "47930": "울진군", "47940": "울릉군",
 }
-ALIMI_KIND = {"02": "초등학교", "03": "중학교", "04": "고등학교"}
+ALIMI_KIND = {"02": "초등학교", "03": "중학교", "04": "고등학교", "05": "특수학교"}
 
 
 def _split_paren(s):
@@ -416,7 +432,7 @@ def _fetch_alimi_live() -> pd.DataFrame:
 
 
 @st.cache_data
-def _load_alimi_impl() -> pd.DataFrame | None:
+def _load_alimi_impl(version=None) -> pd.DataFrame | None:
     al = read_csv_any_encoding(ALIMI_CSV)
     if not {"SCHUL_NM", "_학교급", "_시군구", "학생수", "학급수"} <= set(al.columns):
         return None
@@ -425,7 +441,7 @@ def _load_alimi_impl() -> pd.DataFrame | None:
 
 def load_alimi() -> pd.DataFrame | None:
     try:
-        return _load_alimi_impl()
+        return _load_alimi_impl(file_version(ALIMI_CSV))
     except FileNotFoundError:
         return None
 
@@ -481,14 +497,16 @@ def classify(df: pd.DataFrame, th: dict, near_pct: int) -> pd.DataFrame:
     df["기준"] = pd.to_numeric(pd.Series(base, index=df.index), errors="coerce")
     df["기준대비"] = df["학생수"] / df["기준"] * 100
     df["상태"] = np.select(
-        [df["학생수"].isna() | df["기준"].isna(), df["기준대비"] <= 100, df["기준대비"] <= near_pct],
-        ["자료없음", "소규모", "기준 근접"], default="적정")
+        [~df["학교급"].isin(SIZE_LEVELS),          # 특수·기타: 적정규모 기준 대상이 아님
+         df["학생수"].isna() | df["기준"].isna(),
+         df["기준대비"] <= 100, df["기준대비"] <= near_pct],
+        ["기준 미적용", "자료없음", "소규모", "기준 근접"], default="적정")
     return df
 
 
 def office_table(df: pd.DataFrame, levels: list) -> pd.DataFrame:
     """지원청(시군)별 요약 + 비교 그룹."""
-    sub = df[df["학교급"].isin(levels) & df["학생수"].notna()]
+    sub = df[df["학교급"].isin(levels) & df["학생수"].notna() & df["기준"].notna()]
     t = sub.groupby("시군").agg(학교수=("SCHUL_NM", "size"),
                                소규모=("상태", lambda s: (s == "소규모").sum()),
                                근접=("상태", lambda s: (s == "기준 근접").sum()),
@@ -627,9 +645,11 @@ with st.sidebar:
         alimi_src = "학교알리미 저장본" if alimi is not None else "없음"
 
     levels = st.multiselect("집계 학교급", LEVELS, default=["초등학교", "중학교"],
-                            help="교육지원청 소관은 초·중학교입니다. 고등학교는 본청 소관(참고용).")
+                            help="교육지원청 소관은 초·중학교입니다. 고등·특수학교는 본청 소관(참고용). "
+                                 "특수학교는 적정규모 기준 대상이 아니라 소규모 판정에서 제외됩니다.")
     if not levels:
         levels = ["초등학교", "중학교"]
+    levels = [lv for lv in LEVELS if lv in levels]   # 선택 순서와 상관없이 초→중→고→특수 순
 
     with st.expander("소규모학교 기준 (학생수 이하)", expanded=False):
         st.caption("기본값: 교육부 적정규모학교 육성 권고기준. 경북 자체 기준이 정해지면 바꿔 쓰세요.")
@@ -728,6 +748,8 @@ st.write("")
 lvl_txt = "·".join(l[0] for l in levels)          # 초·중
 known = target[target["학생수"].notna()]
 all_known = master[master["학교급"].isin(levels) & master["학생수"].notna()]
+known_th = known[known["기준"].notna()]          # 소규모 비율 분모: 기준이 있는 학교
+all_known_th = all_known[all_known["기준"].notna()]
 
 
 def pct(a, b):
@@ -737,8 +759,8 @@ def pct(a, b):
 std_sum, cls_sum = known["학생수"].sum(), known["학급수"].sum()
 per_cls = std_sum / cls_sum if cls_sum else 0
 dom_per_cls = all_known["학생수"].sum() / all_known["학급수"].sum() if len(all_known) else 0
-small_rate = pct(n_small, len(known))
-dom_small_rate = pct((all_known["상태"] == "소규모").sum(), len(all_known))
+small_rate = pct(n_small, len(known_th))
+dom_small_rate = pct((all_known_th["상태"] == "소규모").sum(), len(all_known_th))
 cmp_cls = "" if selected == ALL else f" (경북 {dom_per_cls:.1f}명)"
 cmp_small = "" if selected == ALL else f" (경북 {dom_small_rate:.0f}%)"
 kind_counts = " · ".join(f"{l[0]} <b>{(target['학교급'] == l).sum()}</b>" for l in levels)
@@ -832,7 +854,7 @@ with left:
 
             # ── 학교 마커: 이모지(학교급) + 상태 점 + 크기(학생수) ──
             mapped["_g위"], mapped["_g경"] = mapped["위도"].round(4), mapped["경도"].round(4)
-            sev = {"소규모": 3, "기준 근접": 2, "적정": 1, "자료없음": 0}
+            sev = {"소규모": 3, "기준 근접": 2, "적정": 1, "자료없음": 0, "기준 미적용": 0}
             markers = []
             for _, grp in mapped.groupby(["_g위", "_g경"]):
                 lat, lng = grp["위도"].mean(), grp["경도"].mean()
@@ -844,7 +866,7 @@ with left:
                     size = max(12, size - 6)   # 도 전체 화면은 아이콘을 작게
                 names = " · ".join(grp["SCHUL_NM"])
                 std_txt = "" if pd.isna(n_std) else f" · {int(n_std):,}명"
-                tip = f"{names}{std_txt} · {worst}"
+                tip = f"{names}{std_txt}" + ("" if worst in ("기준 미적용", "자료없음") else f" · {worst}")
                 lines = []
                 for r in grp.itertuples():
                     extra = "" if pd.isna(r.학생수) else f" · {int(r.학생수):,}명/{int(r.학급수)}학급"
@@ -956,9 +978,9 @@ with right:
             st.markdown('<div class="gb-ptitle">🏫 학교 규모 현황<small>학교급별 · 기준 대비 상태</small></div>',
                         unsafe_allow_html=True)
             fig = go.Figure()
-            for stt in ["소규모", "기준 근접", "적정", "자료없음"]:
+            for stt in ["소규모", "기준 근접", "적정", "자료없음", "기준 미적용"]:
                 cnt = [int(((target["학교급"] == lv) & (target["상태"] == stt)).sum()) for lv in levels]
-                if stt == "자료없음" and sum(cnt) == 0:
+                if stt in ("자료없음", "기준 미적용") and sum(cnt) == 0:
                     continue
                 fig.add_bar(y=[lv.replace("학교", "") for lv in levels], x=cnt, orientation="h",
                             name=stt,   # 범례는 색 네모 + 글자 (이모지를 겹치지 않음)
