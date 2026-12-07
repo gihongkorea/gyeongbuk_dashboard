@@ -98,6 +98,7 @@ THEMES = {
         input_line="#cbd5e1", shadow="0 1px 3px rgba(16,24,40,.07)", grid="#eef2f7",
         hover_bg="#ffffff", hover_line="#cbd5e1", sel="#1d5fd1", other="#cbd5e1",
         vline="#64748b", track="#eef2f7", table_bg=None, table_text=None,
+        mode_css="",   # 밝은 화면은 Streamlit 기본 안내 상자 색 그대로
         group={"도시형": "#257de0", "도농복합형": "#f47230", "농촌형": "#00b894"},
     ),
     "dark": dict(
@@ -107,6 +108,10 @@ THEMES = {
         input_bg="#06213f", input_line="#3a5a86", shadow="none", grid="#13325c",
         hover_bg="#0b2a55", hover_line="#1a3d6d", sel="#338ced", other="#2a3f5f",
         vline="#9fb3cc", track="#13325c", table_bg="#06213f", table_text="#e6edf7",
+        # 안내 상자(st.info·warning·error): 원래 밝은 바탕 → 글자색(currentColor)을 14%만 섞은
+        # 반투명 바탕으로 바꿔, 종류별 색(파랑·노랑·빨강)은 살리고 어두운 배경에 녹아들게 한다.
+        mode_css=("[data-testid='stAlertContainer'] { background-color: "
+                  "color-mix(in srgb, currentColor 16%, transparent) !important; }"),
         group={"도시형": "#338ced", "도농복합형": "#e76624", "농촌형": "#00a888"},
     ),
 }
@@ -158,6 +163,18 @@ section[data-testid="stSidebar"] * { color: $text; }
 .react-aria-ComboBox button svg { fill: $text; color: $text; }
 .react-aria-Popover, .react-aria-Popover [role="listbox"] { background: $panel !important; }
 .react-aria-Popover [role="option"] { color: $text !important; }
+/* 날짜·숫자·글자 입력칸: 바깥 틀(…Field / …Container)이 흰색으로 남는 문제 */
+[data-testid="stDateInputField"], [data-testid="stNumberInputContainer"],
+[data-testid="stTextInputRootElement"] { background-color: $input_bg !important;
+  border-color: $input_line !important; }
+[data-testid="stDateInputField"] input, [data-testid="stDateInputField"] [role="spinbutton"],
+[data-testid="stDateInputField"] span, [data-testid="stDateInputField"] button,
+[data-testid="stNumberInputContainer"] button { color: $text !important; }
+[data-testid="stNumberInputContainer"] button { background-color: $input_bg !important; }
+.react-aria-Popover [role="dialog"], .react-aria-Popover table { background: $panel !important; color: $text; }
+.react-aria-Popover [role="gridcell"], .react-aria-Popover th, .react-aria-Popover button,
+.react-aria-Popover h2 { color: $text !important; }
+$mode_css
 .react-aria-Popover [role="option"][data-focused], .react-aria-Popover [role="option"]:hover {
   background: $hover_bg !important; }
 [data-testid="stExpander"] details { background: $panel; border-color: $line; }
