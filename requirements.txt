@@ -1,6 +1,7 @@
-streamlit
+streamlit>=1.42
 pandas
-plotly
+numpy
+plotly>=5.19
 folium
 streamlit-folium
 requests
