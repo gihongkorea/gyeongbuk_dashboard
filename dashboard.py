@@ -40,7 +40,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",   # 설정은 숨겨두고 상황판을 넓게
 )
 
-VERSION = "v6.1 (파일 갱신 자동 반영·특수학교 집계)"
+VERSION = "v6.2 (특수학교 학생수 반영)"
 
 try:
     API_KEY = st.secrets["NEIS_KEY"]
@@ -394,8 +394,24 @@ def _call_alimi_once(year: str, kind: str, sgg: str) -> list | None:
     return data if isinstance(data, list) else None
 
 
-def _finish_alimi(al: pd.DataFrame) -> pd.DataFrame:
+def _fill_special_counts(al: pd.DataFrame) -> pd.DataFrame:
+    """
+    특수학교는 학생수·학급수 합계를 COL_SUM_FGR4·COL_SUM_4에 담아 준다
+    (일반 학교의 COL_FGR_SUM·COL_SUM 칸은 비어 있음) → 빈 칸을 총계 칸으로 채운다.
+    """
     al = al.copy()
+    def first_number(s):
+        return pd.to_numeric(s.astype(str).str.extract(r"^\s*(\d+(?:\.\d+)?)")[0], errors="coerce")
+    for target, src in (("학생수", "COL_SUM_FGR4"), ("학급수", "COL_SUM_4")):
+        if src in al.columns:
+            if target not in al.columns:
+                al[target] = np.nan
+            al[target] = pd.to_numeric(al[target], errors="coerce").fillna(first_number(al[src]))
+    return al
+
+
+def _finish_alimi(al: pd.DataFrame) -> pd.DataFrame:
+    al = _fill_special_counts(al)
     al["SCHUL_NM"] = al["SCHUL_NM"].replace(ALIMI_ALIAS)
     al["시군"] = al["_시군구"].str.replace("남구", "", regex=False).str.replace("북구", "", regex=False)
     keep = ["SCHUL_NM", "_학교급", "시군", "학생수", "학급수"]
@@ -425,6 +441,7 @@ def _fetch_alimi_live() -> pd.DataFrame:
     al = pd.DataFrame(rows)
     al[["학생수", "특수학급학생수"]] = al["COL_FGR_SUM"].apply(lambda s: pd.Series(_split_paren(s)))
     al[["학급수", "특수학급수"]] = al["COL_SUM"].apply(lambda s: pd.Series(_split_paren(s)))
+    al = _fill_special_counts(al)
     n_fail = int(al["학생수"].isna().sum())
     if len(al) < 800 or n_fail > len(al) * 0.05:
         raise RuntimeError(f"알리미 수집 품질 미달({len(al)}건/실패{n_fail})")
