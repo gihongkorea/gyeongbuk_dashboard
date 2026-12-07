@@ -44,7 +44,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-VERSION = "v7.0 (SGIS형 밝은 화면·어둡게 보기·교육청 심볼)"
+VERSION = "v7.1 (어두운 화면 입력칸·안내 상자 수정·실시간 조회 실패 원인 표시)"
 
 try:
     API_KEY = st.secrets["NEIS_KEY"]
