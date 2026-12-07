@@ -40,7 +40,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",   # 설정은 숨겨두고 상황판을 넓게
 )
 
-VERSION = "v6.2 (특수학교 학생수 반영)"
+VERSION = "v6.3 (코드 갱신 시 캐시 자동 초기화)"
 
 try:
     API_KEY = st.secrets["NEIS_KEY"]
@@ -204,6 +204,13 @@ def file_version(path: str):
         return None
 
 
+# 캐시 열쇠 ②: 코드 버전.
+# 파일은 그대로인데 '읽는 방법(코드)'만 바뀐 경우(v6.2 특수학교 학생수 보정),
+# 수정 시각만으로는 예전 방법으로 읽은 결과를 계속 쓴다. VERSION을 함께 넘겨
+# 새 버전이 배포되면 모든 데이터를 새 코드로 다시 읽게 한다.
+CODE_VERSION = VERSION
+
+
 def norm_addr(s: pd.Series) -> pd.Series:
     """주소 정규화: 괄호 이하 제거 + 공백 제거 (표기 차이 흡수)."""
     return (s.astype(str).str.split("(").str[0]
@@ -224,7 +231,7 @@ def _derive_neis(df: pd.DataFrame) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=86400, show_spinner="나이스에서 학교 기본정보 수집 중...")
-def _fetch_neis_live() -> pd.DataFrame:
+def _fetch_neis_live(code=None) -> pd.DataFrame:
     """나이스 실시간 수집(하루 1회). 800건 미만이면 예외 → 캐시 안 됨(실패 비캐시)."""
     rows, page = [], 1
     while True:
@@ -250,20 +257,20 @@ def _fetch_neis_live() -> pd.DataFrame:
 
 
 @st.cache_data
-def _read_neis_csv(version=None) -> pd.DataFrame:
+def _read_neis_csv(version=None, code=None) -> pd.DataFrame:
     return read_csv_any_encoding("gyeongbuk_schools.csv")
 
 
 def load_neis() -> tuple[pd.DataFrame, str]:
     try:
-        return _derive_neis(_fetch_neis_live()), "나이스 API 실시간"
+        return _derive_neis(_fetch_neis_live(CODE_VERSION)), "나이스 API 실시간"
     except Exception:
-        return _derive_neis(_read_neis_csv(file_version("gyeongbuk_schools.csv"))), "나이스 저장본"
+        return _derive_neis(_read_neis_csv(file_version("gyeongbuk_schools.csv"), CODE_VERSION)), "나이스 저장본"
 
 
 # ── 위치표준데이터(좌표) ──
 @st.cache_data
-def _load_geo_impl(version=None) -> pd.DataFrame:
+def _load_geo_impl(version=None, code=None) -> pd.DataFrame:
     geo = read_csv_any_encoding(GEO_CSV)
     lat_col = next(c for c in geo.columns if "위도" in c)
     lng_col = next(c for c in geo.columns if "경도" in c)
@@ -294,7 +301,7 @@ def _load_geo_impl(version=None) -> pd.DataFrame:
 
 def load_geo() -> pd.DataFrame | None:
     try:
-        return _load_geo_impl(file_version(GEO_CSV))
+        return _load_geo_impl(file_version(GEO_CSV), CODE_VERSION)
     except (FileNotFoundError, StopIteration):
         return None
 
@@ -333,20 +340,20 @@ def match_coords(view: pd.DataFrame, geo: pd.DataFrame) -> pd.DataFrame:
 
 
 @st.cache_data
-def _read_boundaries(version=None) -> dict:
+def _read_boundaries(version=None, code=None) -> dict:
     with open(BOUNDARY_GEOJSON, encoding="utf-8") as f:
         return json.load(f)
 
 
 def load_boundaries() -> dict | None:
     try:
-        return _read_boundaries(file_version(BOUNDARY_GEOJSON))
+        return _read_boundaries(file_version(BOUNDARY_GEOJSON), CODE_VERSION)
     except FileNotFoundError:
         return None
 
 
 @st.cache_data
-def _load_special_impl(version=None) -> pd.DataFrame:
+def _load_special_impl(version=None, code=None) -> pd.DataFrame:
     sp = read_csv_any_encoding(SPECIAL_CSV)
     sp["위도"] = pd.to_numeric(sp["위도"], errors="coerce")
     sp["경도"] = pd.to_numeric(sp["경도"], errors="coerce")
@@ -355,7 +362,7 @@ def _load_special_impl(version=None) -> pd.DataFrame:
 
 def load_special() -> pd.DataFrame | None:
     try:
-        return _load_special_impl(file_version(SPECIAL_CSV))
+        return _load_special_impl(file_version(SPECIAL_CSV), CODE_VERSION)
     except FileNotFoundError:
         return None
 
@@ -420,7 +427,7 @@ def _finish_alimi(al: pd.DataFrame) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def _fetch_alimi_live() -> pd.DataFrame:
+def _fetch_alimi_live(code=None) -> pd.DataFrame:
     year = None
     for y in (str(dt.date.today().year), str(dt.date.today().year - 1)):
         if _call_alimi_once(y, "02", "47130"):
@@ -449,7 +456,7 @@ def _fetch_alimi_live() -> pd.DataFrame:
 
 
 @st.cache_data
-def _load_alimi_impl(version=None) -> pd.DataFrame | None:
+def _load_alimi_impl(version=None, code=None) -> pd.DataFrame | None:
     al = read_csv_any_encoding(ALIMI_CSV)
     if not {"SCHUL_NM", "_학교급", "_시군구", "학생수", "학급수"} <= set(al.columns):
         return None
@@ -458,7 +465,7 @@ def _load_alimi_impl(version=None) -> pd.DataFrame | None:
 
 def load_alimi() -> pd.DataFrame | None:
     try:
-        return _load_alimi_impl(file_version(ALIMI_CSV))
+        return _load_alimi_impl(file_version(ALIMI_CSV), CODE_VERSION)
     except FileNotFoundError:
         return None
 
@@ -654,7 +661,7 @@ with st.sidebar:
         if st.toggle("학생수 실시간 조회 (학교알리미 API)", value=False,
                      help="켜면 최신 공시를 직접 수집합니다. 최초 1회 약 1분, 이후 24시간 캐시."):
             try:
-                alimi, alimi_src = _fetch_alimi_live(), "학교알리미 API 실시간"
+                alimi, alimi_src = _fetch_alimi_live(CODE_VERSION), "학교알리미 API 실시간"
             except Exception:
                 st.warning("실시간 수집 실패 — 저장본으로 대체합니다.")
     if alimi is None:
