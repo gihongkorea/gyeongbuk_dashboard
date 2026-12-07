@@ -1,0 +1,57 @@
+# 학생수 데이터 자동 갱신 파이프라인
+# 위치: 저장소의 .github/workflows/update_data.yml (경로가 정확해야 GitHub가 인식)
+#
+# 동작: 매월 자동으로 collect_alimi.py를 실행해 학교알리미 최신 공시를 수집하고,
+#       CSV에 변경이 있을 때만 커밋 → Streamlit Cloud가 감지해 자동 재배포
+
+name: 학생수 데이터 자동 갱신
+
+on:
+  schedule:
+    # cron 문법: 분 시 일 월 요일 (GitHub는 UTC 기준!)
+    # "0 20 1 * *" = 매월 1일 20:00 UTC = 한국시간 매월 2일 새벽 5시
+    - cron: "0 20 1 * *"
+  # 수동 실행 버튼: Actions 탭에서 언제든 즉시 갱신 가능 (첫 테스트에도 사용)
+  workflow_dispatch:
+
+# 봇이 저장소에 커밋(push)할 수 있도록 쓰기 권한 부여
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest   # GitHub가 빌려주는 리눅스 가상머신에서 실행
+
+    steps:
+      # 1. 저장소 코드 내려받기
+      - uses: actions/checkout@v4
+
+      # 2. 파이썬 설치
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 3. 라이브러리 설치
+      - name: 의존성 설치
+        run: pip install requests pandas
+
+      # 4. 수집 실행 - Secrets의 키가 환경변수로 주입됨
+      #    스크립트가 exit 1로 끝나면 이 단계가 실패(빨간불)하고
+      #    아래 커밋 단계는 실행되지 않음 → 나쁜 데이터로 교체될 일 없음
+      - name: 학교알리미 수집
+        env:
+          ALIMI_KEY: ${{ secrets.ALIMI_KEY }}
+        run: python collect_alimi.py
+
+      # 5. 변경이 있을 때만 커밋 (멱등성: 같은 데이터면 아무 일도 안 함)
+      - name: 변경 시 커밋
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add alimi_gyeongbuk_62.csv
+          if git diff --cached --quiet; then
+            echo "데이터 변경 없음 - 커밋 생략"
+          else
+            git commit -m "chore: 학생수 데이터 자동 갱신 ($(date +%Y-%m-%d))"
+            git push
+          fi
