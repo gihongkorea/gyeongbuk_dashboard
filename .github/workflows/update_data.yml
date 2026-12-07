@@ -43,15 +43,24 @@ jobs:
           ALIMI_KEY: ${{ secrets.ALIMI_KEY }}
         run: python collect_alimi.py
 
+      # 4-2. 특수학교·각종학교 좌표 수집 (지도 표시용)
+      #      continue-on-error: 이 단계가 실패해도 학생수 커밋은 진행된다.
+      #      실패 시 스크립트가 파일을 바꾸지 않으므로 기존 좌표가 유지된다.
+      - name: 특수학교 등 좌표 수집
+        continue-on-error: true
+        env:
+          ALIMI_KEY: ${{ secrets.ALIMI_KEY }}
+        run: python collect_locations.py
+
       # 5. 변경이 있을 때만 커밋 (멱등성: 같은 데이터면 아무 일도 안 함)
       - name: 변경 시 커밋
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add alimi_gyeongbuk_62.csv
+          git add alimi_gyeongbuk_62.csv special_locations.csv
           if git diff --cached --quiet; then
             echo "데이터 변경 없음 - 커밋 생략"
           else
-            git commit -m "chore: 학생수 데이터 자동 갱신 ($(date +%Y-%m-%d))"
+            git commit -m "chore: 학생수·특수학교 좌표 자동 갱신 ($(date +%Y-%m-%d))"
             git push
           fi
